@@ -1185,8 +1185,10 @@ final class DownloadingTransport: HTTPTransporting {
 
     func download(
         _ request: URLRequest,
+        limitBytes: Int64,
         onProgress: @escaping TransferProgress
     ) async throws -> (URL, HTTPURLResponse) {
+        if let error = DownloadCeiling(limitBytes: limitBytes).refusal(written: 0, expected: Int64(body.count)) { throw error }
         let file = directory.appending(path: UUID().uuidString)
         try body.write(to: file)
         onProgress(Int64(body.count), Int64(body.count))

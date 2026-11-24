@@ -74,7 +74,10 @@ fetched by are refused before anybody sees them.
 
 **A download has a ceiling.** The size a record declares is the ceiling the transfer is held to, and an undeclared size falls back to a general one. A
 response running past its declared length is refused rather than written out — an original goes to disk, and nothing above the transport can refuse
-bytes that have already landed there.
+bytes that have already landed there. Custom HTTP transports must implement
+`download(_:limitBytes:onProgress:)` to support either `CloudClient.blobFile` overload. An adapter that implements only
+unbounded transfers can still serve direct unbounded requests. Bounded requests to such an adapter throw
+`BoundedDownloadUnavailable` before transferring the file.
 
 **Errors are frozen.** Every public enum is `@frozen`. The framework ships in lockstep with whatever links it, so there is no ABI to protect, and an
 exhaustive `switch` in a consumer is the point: the one place that turns a `CloudError` into something a person reads must break its build when a case

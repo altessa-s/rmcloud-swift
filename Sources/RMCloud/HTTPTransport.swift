@@ -33,9 +33,7 @@ public protocol HTTPTransporting: Sendable {
     /// deletes what does not match, which is integrity — it is not a limit,
     /// and the file path needs the same ceiling the memory path has.
     ///
-    /// A second method rather than a parameter on the first, so that a double
-    /// — which serves what the fixture wrote and has nothing to overrun — goes
-    /// on answering the one it already answers.
+    /// An adapter must implement this operation to serve bounded downloads.
     func download(
         _ request: URLRequest,
         limitBytes: Int64,
@@ -69,17 +67,13 @@ public extension HTTPTransporting {
         return (url, response)
     }
 
-    /// The default keeps no ceiling of its own, and cannot: it ends up in
-    /// `send`, where the bytes are in memory before anybody counts them, and
-    /// measuring a file that is already written is the protection that is not
-    /// one. Only a transport that watches the bytes arrive can refuse them,
-    /// and that one overrides this.
+    /// Refuse before starting a transfer when the adapter cannot enforce its limit.
     func download(
         _ request: URLRequest,
         limitBytes: Int64,
         onProgress: @escaping TransferProgress
     ) async throws -> (URL, HTTPURLResponse) {
-        try await download(request, onProgress: onProgress)
+        throw BoundedDownloadUnavailable()
     }
 
     /// The default reads the file and goes through `send`, so a test double

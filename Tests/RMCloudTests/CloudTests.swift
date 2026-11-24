@@ -279,6 +279,18 @@ final class ScriptedTransport: HTTPTransporting {
         let response = HTTPURLResponse.fake(reply.status, for: request, headers: reply.headers)
         return (Data(reply.body.utf8), response)
     }
+
+    func download(
+        _ request: URLRequest, limitBytes: Int64, onProgress: @escaping TransferProgress
+    ) async throws -> (URL, HTTPURLResponse) {
+        let (body, response) = try await send(request)
+        let size = Int64(body.count)
+        if let error = DownloadCeiling(limitBytes: limitBytes).refusal(written: 0, expected: size) { throw error }
+        let file = try ScratchFile.write(body)
+        onProgress(size, size)
+        return (file, response)
+    }
+
 }
 
 // An account with no tablet on it cannot exchange its device token for a user

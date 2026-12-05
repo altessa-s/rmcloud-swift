@@ -2,5 +2,5 @@
 # `RedactLog.xcframework.zip` — the checksum the release notes publish. The
 # version must be the one `Package.swift` pins; `Scripts/fetch-redactlog.sh`
 # checks that the two agree.
-version = 0.10.1
-sha256 = 658917374068f3c957199bf84cc10addacff70c4d3fa2a4c180e79b2f2d92e81
+version = 0.10.2
+sha256 = c721877c5029032db9327315c1500eb02730f8187b22d26e76ae9be5bc551116

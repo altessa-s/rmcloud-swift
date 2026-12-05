@@ -145,3 +145,18 @@ func masksNames() {
     #expect(masked.contains("diary") == false)
     #expect(masked.hasSuffix(".pdf"), "the extension stays: it tells what the file is")
 }
+
+@Test("Retry delays stay representable at the limits of the attempt and server delay")
+func extremeRetryDelays() {
+    let policy = RetryPolicy(jitter: 0)
+    #expect(policy.delay(beforeAttempt: 2, retryAfter: .greatestFiniteMagnitude) == policy.maxDelay)
+    #expect(policy.delay(beforeAttempt: .max, retryAfter: nil) == policy.maxDelay)
+    #expect(policy.delay(beforeAttempt: .min, retryAfter: nil) == policy.baseDelay)
+}
+
+@Test("Platform errors compare by the unavailable feature")
+func platformErrorEquality() {
+    let error = CloudError.unsupportedOnThisPlatform("socket")
+    #expect(error == .unsupportedOnThisPlatform("socket"))
+    #expect(error != .unsupportedOnThisPlatform("other"))
+}

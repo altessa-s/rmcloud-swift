@@ -153,10 +153,10 @@ public actor TokenProvider {
             throw CloudError.notRegistered
         }
 
+        // A replacement registration must never inherit the old account's bearer.
+        try forgetUserToken()
         try secrets.save(deviceID, as: .deviceID)
         try secrets.save(token, as: .deviceToken)
-        try? secrets.forget(.userToken)
-        forgetUserToken()
         Log.cloud.info("device registered, device token \(token, .secret)")
     }
 
@@ -193,10 +193,9 @@ public actor TokenProvider {
 
     /// Forget the device: both the token and its identifier.
     public func forgetDevice() throws {
+        try forgetUserToken()
         try secrets.forget(.deviceToken)
         try secrets.forget(.deviceID)
-        try? secrets.forget(.userToken)
-        forgetUserToken()
     }
 
     /// Everything this actor remembers about a user token, including which one
@@ -205,7 +204,9 @@ public actor TokenProvider {
     /// The registration session moves with it, which is what stops an exchange
     /// already in flight from putting a token back where these lines just took
     /// one away.
-    private func forgetUserToken() {
+    private func forgetUserToken() throws {
+        // A fresh registration may use a store that reports a missing deletion as an error.
+        if try secrets.secret(.userToken) != nil { try secrets.forget(.userToken) }
         cachedUserToken = nil
         cachedAt = nil
         cachedExpiry = nil
@@ -321,11 +322,13 @@ public actor TokenProvider {
     private func noteClockSkew(of token: String) {
         guard let issued = Self.issuedAt(of: token) else { return }
         let skew = now().timeIntervalSince(issued)
+        // A malformed issuance date cannot calibrate the clock.
+        guard let wholeSeconds = Int(exactly: abs(skew).rounded(.towardZero)) else { return }
         measuredSkew = skew
         guard abs(skew) > Self.clockSkewTolerance else { return }
         Log.cloud.error(
             """
-            this Mac's clock is \(Int(abs(skew)), .public) s \(skew > 0 ? "ahead of" : "behind", .public) the \
+            this Mac's clock is \(wholeSeconds, .public) s \(skew > 0 ? "ahead of" : "behind", .public) the \
             server's: tokens are judged in the server's time, and the Mac's date and time want checking
             """
         )
@@ -380,7 +383,7 @@ public actor TokenProvider {
         // read cannot close the window entirely — the Keychain has no
         // transactions — but it shrinks it from the whole exchange to this
         // line.
-        guard (try? secrets.secret(.deviceToken)) == deviceToken else {
+        guard try secrets.secret(.deviceToken) == deviceToken else {
             Log.cloud.info("user token arrived after the account left the Keychain: dropping it")
             throw CloudError.notRegistered
         }
@@ -508,10 +511,13 @@ public actor TokenProvider {
     /// one, and buy a third — the very method that exists to avoid a needless
     /// exchange causing one, and several of them at once earning a 429.
     public func invalidateUserToken(_ refused: String) {
+        // A late refusal must not replace the rejection for a newer token.
+        if let cachedUserToken {
+            guard cachedUserToken == refused else { return }
+        } else if rejectedUserToken != nil {
+            return
+        }
         rejectedUserToken = refused
-        // Cleared only when the accusation is about what is actually held.
-        // A token bought since is a different token and answers for itself.
-        guard cachedUserToken == refused else { return }
         cachedUserToken = nil
         cachedAt = nil
         cachedExpiry = nil

@@ -97,13 +97,20 @@ public struct RetryPolicy: Sendable {
         retryAfter: TimeInterval?,
         random: (ClosedRange<Double>) -> Double = { .random(in: $0) }
     ) -> Duration {
-        if let retryAfter, retryAfter > 0 {
-            return min(.seconds(retryAfter), maxDelay)
+        // Compare in seconds first. A server delay can exceed Duration's range.
+        func capped(_ seconds: Double) -> Duration {
+            seconds >= maxDelay.seconds ? maxDelay : .seconds(seconds)
         }
-        let exponent = max(0, attempt - 2)
-        let seconds = baseDelay.seconds * pow(multiplier, Double(exponent))
-        let spread = seconds * jitter
-        return min(.seconds(seconds + random(-spread...spread)), maxDelay)
+
+        if let retryAfter, retryAfter > 0 { return capped(retryAfter) }
+        let exponent = max(2, attempt) - 2
+        let seconds = max(0, baseDelay.seconds) * pow(max(0, multiplier), Double(exponent))
+        guard seconds.isFinite else { return maxDelay }
+
+        let spread = seconds * max(0, jitter)
+        // Double.random also needs the distance between its bounds to be finite.
+        guard (spread * 2).isFinite else { return maxDelay }
+        return capped(max(0, seconds + random(-spread...spread)))
     }
 }
 

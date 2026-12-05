@@ -22,14 +22,49 @@ import RedactLog
 /// down. Frames are deliberately not trusted for their contents — the poller
 /// re-reads the root anyway, so a spurious wake costs one cheap request.
 public actor NotificationStream {
-    private let resolver: EndpointResolver
-    private let tokens: TokenProvider
-    private let sockets: any WebSocketConnecting
-    private let sleeper: any Sleeping
-    private let onSignal: @Sendable (NotificationSignal) -> Void
-
+    private let listener: Listener
     private var connection: Task<Void, Never>?
-    private var socket: (any WebSocketReceiving)?
+
+    public init(
+        // Pinned to production by default, which is what naming no host has
+        // always meant here: a stream built without one goes where the
+        // shipped configuration says and looks no further.
+        resolver: EndpointResolver = .pinned(to: .production),
+        tokens: TokenProvider,
+        sockets: any WebSocketConnecting = URLSessionWebSocket(),
+        sleeper: any Sleeping = SystemSleeper(),
+        pingInterval: Duration = .seconds(30),
+        onSignal: @escaping @Sendable (NotificationSignal) -> Void
+    ) {
+        self.listener = Listener(
+            resolver: resolver, tokens: tokens, sockets: sockets, sleeper: sleeper,
+            onSignal: onSignal, pingInterval: pingInterval
+        )
+    }
+
+    deinit { connection?.cancel() }
+
+    public func start() {
+        guard connection == nil else { return }
+        // The listening task must not keep the stream that owns it alive.
+        connection = Task { [listener] in await listener.run() }
+    }
+
+    /// Wait for the current run to release its socket before a restart.
+    public func stop() async {
+        guard let running = connection else { return }
+        running.cancel()
+        await running.value
+        if connection == running { connection = nil }
+    }
+}
+
+private struct Listener: Sendable {
+    let resolver: EndpointResolver
+    let tokens: TokenProvider
+    let sockets: any WebSocketConnecting
+    let sleeper: any Sleeping
+    let onSignal: @Sendable (NotificationSignal) -> Void
 
     /// Reconnect pauses: starts small, doubles to a ceiling. A dropped
     /// socket is routine — sleep, network changes — not an error.
@@ -43,68 +78,10 @@ public actor NotificationStream {
     /// between here and the service — a NAT table, a proxy — because the point
     /// is to speak before one of them decides nobody is using this. It is not
     /// the service's number: nothing in the protocol states one.
-    private let pingInterval: Duration
+    let pingInterval: Duration
 
-    public init(
-        // Pinned to production by default, which is what naming no host has
-        // always meant here: a stream built without one goes where the
-        // shipped configuration says and looks no further.
-        resolver: EndpointResolver = .pinned(to: .production),
-        tokens: TokenProvider,
-        sockets: any WebSocketConnecting = URLSessionWebSocket(),
-        sleeper: any Sleeping = SystemSleeper(),
-        pingInterval: Duration = .seconds(30),
-        onSignal: @escaping @Sendable (NotificationSignal) -> Void
-    ) {
-        self.resolver = resolver
-        self.tokens = tokens
-        self.sockets = sockets
-        self.sleeper = sleeper
-        self.pingInterval = pingInterval
-        self.onSignal = onSignal
-    }
-
-    public func start() {
-        guard connection == nil else { return }
-        connection = Task { await run() }
-    }
-
-    /// Stop, and wait for the run to be gone before letting go of its handle.
-    ///
-    /// The waiting is the whole of it, the same shape as the host's poller.
-    /// Cleared first, the handle guards nothing: the watcher drives `stop`/`start` off
-    /// Wi-Fi coming and going, so a `start()` a moment later laid a second run
-    /// over one still winding down — and the two shared `socket`. The late
-    /// arrival wrote its own connection into that property and then closed
-    /// what it found there, which was the live run's socket: a stream that had
-    /// just come up went round the backoff for nothing.
-    ///
-    /// Waiting is only affordable because the handshake is cancellable now
-    /// (`URLSessionWebSocket.connect`). While it was not, an attempt parked on
-    /// an upgrade nobody would answer held this for `URLSession`'s own
-    /// timeout — and the caller waiting here is the one about to erase the
-    /// account.
-    public func stop() async {
-        guard let running = connection else { return }
-        running.cancel()
-        // Cancelling the task is not enough to end a read already parked:
-        // `URLSessionWebSocketTask.receive()` is no cancellation point.
-        socket?.cancel()
-        // Actor reentrancy is what makes this a wait and not a deadlock: `run`
-        // runs on this actor, and it gets in while `stop()` is suspended.
-        await running.value
-        connection = nil
-    }
-
-    private func run() async {
+    func run() async {
         var failures = 0
-        // The socket of the current turn. A local, because closing it belongs
-        // to the task that opened it; the property is a different thing — the
-        // one handle `stop()` can reach to unblock a parked `receive` — and it
-        // holds nothing but the current turn's socket. That the two can never
-        // disagree is `stop()`'s doing: it waits for this task before another
-        // one may start.
-        var live: (any WebSocketReceiving)?
         while !Task.isCancelled {
             // Which token this attempt went out with. A 401 has to name it:
             // by the time a refusal is back the provider may hold a newer
@@ -114,12 +91,11 @@ public actor NotificationStream {
                 let token = try await tokens.userToken()
                 sent = token
                 let opened = try await connect(using: token)
-                live = opened
+                defer { opened.cancel() }
                 // The handshake can finish after the stop that cancelled us —
                 // it is a round trip, and cancelling only asks. A stream
                 // nobody is listening to must not announce itself.
                 guard !Task.isCancelled else { break }
-                socket = opened
                 failures = 0
                 Log.cloud.info("notification socket connected")
                 onSignal(.connected)
@@ -128,10 +104,12 @@ public actor NotificationStream {
                 // this socket rather than out of the store: it is the claim the
                 // service itself associates with what this client does, and it
                 // costs no request — the token is in hand either way.
-                try await listen(
-                    to: opened,
-                    ownDevice: TokenProvider.device(fromUserToken: token)
-                )
+                // Closing the socket releases a receive already parked in the transport.
+                try await withTaskCancellationHandler {
+                    try await listen(to: opened, ownDevice: TokenProvider.device(fromUserToken: token))
+                } onCancel: {
+                    opened.cancel()
+                }
             } catch {
                 guard !Task.isCancelled else { break }
                 // A 401 means the user token aged out mid-connection: refuse
@@ -151,10 +129,6 @@ public actor NotificationStream {
                 )
                 onSignal(.dropped(error))
             }
-            // Closed rather than merely forgotten: the reconnect opens a
-            // second one, and a socket nobody reads still holds a connection.
-            close(&live)
-
             failures += 1
             let backoff = min(
                 Self.reconnectBase * (1 << min(failures, 6)),
@@ -162,21 +136,21 @@ public actor NotificationStream {
             )
             try? await sleeper.sleep(for: backoff)
         }
-        // Both ways out of the loop are a `break` past the line above: a
-        // handshake that finished after the stop, or a read that failed
-        // because of it. Neither may leave a connection open behind us.
-        close(&live)
-    }
-
-    /// Close the turn's socket, and let go of the copy `stop()` reaches for.
-    private func close(_ live: inout (any WebSocketReceiving)?) {
-        live?.cancel()
-        live = nil
-        socket = nil
     }
 
     private func connect(using token: String) async throws -> any WebSocketReceiving {
-        var request = ProtocolRequest.to(await resolver.notificationsHost())
+        let endpoint = await resolver.notificationsHost()
+        guard var address = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else {
+            throw URLError(.badURL)
+        }
+        // The resolver shares the sync service's HTTP origin with the socket.
+        switch address.scheme?.lowercased() {
+        case "http": address.scheme = "ws"
+        case "https": address.scheme = "wss"
+        default: break
+        }
+        guard let url = address.url else { throw URLError(.badURL) }
+        var request = ProtocolRequest.to(url)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         return try await sockets.connect(to: request)
     }

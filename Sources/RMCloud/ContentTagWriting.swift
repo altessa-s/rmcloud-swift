@@ -75,8 +75,8 @@ public enum ContentTagWriting {
     public static func carryingTags(from old: Data, into new: Data, adding names: [String], now: Date) throws -> Data {
         var object = try decode(new)
         let kept = (try decode(old)["tags"] as? [[String: Any]]) ?? []
-        let known = Set(kept.compactMap { $0["name"] as? String })
-        object["tags"] = kept + names.filter { !known.contains($0) }.map {
+        var known = Set(kept.compactMap { $0["name"] as? String })
+        object["tags"] = kept + names.filter { known.insert($0).inserted }.map {
             ["name": $0, "timestamp": milliseconds(now)]
         }
         return try encode(object)

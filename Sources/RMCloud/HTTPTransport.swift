@@ -33,9 +33,7 @@ public protocol HTTPTransporting: Sendable {
     /// deletes what does not match, which is integrity — it is not a limit,
     /// and the file path needs the same ceiling the memory path has.
     ///
-    /// A second method rather than a parameter on the first, so that a double
-    /// — which serves what the fixture wrote and has nothing to overrun — goes
-    /// on answering the one it already answers.
+    /// An adapter must implement this operation to serve bounded downloads.
     func download(
         _ request: URLRequest,
         limitBytes: Int64,
@@ -69,17 +67,13 @@ public extension HTTPTransporting {
         return (url, response)
     }
 
-    /// The default keeps no ceiling of its own, and cannot: it ends up in
-    /// `send`, where the bytes are in memory before anybody counts them, and
-    /// measuring a file that is already written is the protection that is not
-    /// one. Only a transport that watches the bytes arrive can refuse them,
-    /// and that one overrides this.
+    /// Refuse before starting a transfer when the adapter cannot enforce its limit.
     func download(
         _ request: URLRequest,
         limitBytes: Int64,
         onProgress: @escaping TransferProgress
     ) async throws -> (URL, HTTPURLResponse) {
-        try await download(request, onProgress: onProgress)
+        throw BoundedDownloadUnavailable()
     }
 
     /// The default reads the file and goes through `send`, so a test double
@@ -190,6 +184,19 @@ public struct URLSessionTransport: HTTPTransporting {
     /// were.
     public static let bodyLimit = 32 * 1024 * 1024
 
+    // Completion-based tasks have already buffered the reply when this limit is applied.
+    static func checkedResponse(
+        _ data: Data, _ response: HTTPURLResponse, for request: URLRequest,
+        log: (HTTPURLResponse, Data?, URLRequest) -> Void = WireLog.received
+    ) throws -> (Data, HTTPURLResponse) {
+        // Keep the HTTP diagnostics even when the caller cannot accept the body.
+        log(response, data, request)
+        guard data.count <= bodyLimit else {
+            throw CloudError.oversizedResponse(bytes: data.count, limit: bodyLimit)
+        }
+        return (data, response)
+    }
+
     public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         do {
             WireLog.sent(request)
@@ -197,19 +204,7 @@ public struct URLSessionTransport: HTTPTransporting {
             guard let http = response as? HTTPURLResponse else {
                 throw CloudError.malformedResponse("response is not HTTP")
             }
-            WireLog.received(http, body: data, for: request)
-            // Checked after the read, which bounds what travels onwards rather
-            // than what was allocated — and that is the whole of what it buys.
-            // Refusing on the declared length before the body arrives takes a
-            // delegate, and a delegate is set on a session rather than on a
-            // request: these are several hundred small requests to a sync, and
-            // giving each of them a session of its own to watch its length
-            // would trade the connection reuse between all of them for a check
-            // on a body that is a hundred and twenty bytes to the record.
-            guard data.count <= Self.bodyLimit else {
-                throw CloudError.oversizedResponse(bytes: data.count, limit: Self.bodyLimit)
-            }
-            return (data, http)
+            return try Self.checkedResponse(data, http, for: request)
         } catch let error as URLError {
             WireLog.failed(error, for: request)
             throw transportFailure(error)
@@ -316,8 +311,7 @@ public struct URLSessionTransport: HTTPTransporting {
         do {
             WireLog.sent(request)
             let (data, response) = try await sender.run(request, fromFile: file, in: session)
-            WireLog.received(response, body: data, for: request)
-            return (data, response)
+            return try Self.checkedResponse(data, response, for: request)
         } catch let error as URLError {
             WireLog.failed(error, for: request)
             throw transportFailure(error)

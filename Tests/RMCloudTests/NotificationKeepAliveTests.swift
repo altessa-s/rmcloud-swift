@@ -100,3 +100,30 @@ func aStoppedStreamStopsPinging() async throws {
     try await Task.sleep(for: .milliseconds(60))
     #expect(socket.pingCount == after, "the keepalive outlived the stream it belonged to")
 }
+
+@Test("Releasing a listening stream closes its socket")
+func releasingStreamClosesSocket() async throws {
+    let sockets = ScriptedSockets([.success([])])
+    var live: NotificationStream? = try stream(over: sockets, every: .milliseconds(10))
+    let owner = { [weak live] in live }
+    await live?.start()
+    await until("the reader to park") { (sockets.sockets.first?.pingCount ?? 0) >= 1 }
+
+    live = nil
+    #expect(owner() == nil)
+    await until("the socket to close", within: 1) { sockets.sockets.first?.isClosed == true }
+    await owner()?.stop()
+}
+
+@Test("The stream hands the connector a WebSocket request", arguments: [("https", "wss"), ("http", "ws")])
+func streamUsesSocketScheme(scheme: String, expected: String) async throws {
+    let host = URL.constant("\(scheme)://localhost:8080")
+    let sockets = ScriptedSockets([.success([])])
+    let tokens = TokenProvider(secrets: InMemorySecrets([.userToken: liveToken()]))
+    let live = NotificationStream(resolver: .pinned(to: CloudEndpoints(authHost: host, syncHost: host)),
+                                  tokens: tokens, sockets: sockets, onSignal: { _ in })
+    await live.start()
+    await until("the socket request") { sockets.attempts == 1 }
+    await live.stop()
+    #expect(sockets.urls.withLock { $0.first?.absoluteString } == "\(expected)://localhost:8080/notifications/ws/json/1")
+}

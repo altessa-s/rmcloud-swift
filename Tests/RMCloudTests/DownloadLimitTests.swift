@@ -162,3 +162,94 @@ func aBlobWithoutADeclaredSizeIsStillBounded() async throws {
 
     #expect(transport.kept == [CloudClient.blobSizeLimit])
 }
+
+/// An older adapter implements only the unbounded operations.
+private final class UnboundedAdapter: BlobFetching, HTTPTransporting {
+    let transfers = Mutex(0)
+
+    func download(
+        _ request: URLRequest, onProgress: @escaping TransferProgress
+    ) async throws -> (URL, HTTPURLResponse) {
+        transfers.withLock { $0 += 1 }
+        let file = try ScratchFile.write(Data([1]))
+        onProgress(1, 1)
+        return (file, HTTPURLResponse.fake(for: request))
+    }
+
+    func blob(hash: String, name: String, verify: Bool) async throws -> Data {
+        Issue.record("A bounded request reached blob()")
+        return Data()
+    }
+
+    func blobFile(hash: String, name: String, onProgress: @escaping TransferProgress) async throws -> URL {
+        Issue.record("A bounded request started an unbounded transfer")
+        throw CancellationError()
+    }
+
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        Issue.record("A bounded request reached the wire")
+        throw CancellationError()
+    }
+}
+
+@Test("Adapters without a byte ceiling refuse before starting a download")
+func aBoundedCallCannotFallBackToUnboundedIO() async throws {
+    let adapter = UnboundedAdapter()
+    let source: any BlobFetching = adapter
+    await #expect(throws: BoundedDownloadUnavailable.self) {
+        _ = try await source.blobFile(hash: "file", name: "doc.pdf", expecting: 10) { _, _ in }
+    }
+    let transport: any HTTPTransporting = adapter
+    let url = try #require(URL(string: "https://example.invalid/test"))
+    await #expect(throws: BoundedDownloadUnavailable.self) {
+        _ = try await transport.download(URLRequest(url: url), limitBytes: 10) { _, _ in }
+    }
+}
+
+@Test("Both CloudClient file operations require a bounded transport")
+func bothFileOperationsRequireABoundedTransport() async throws {
+    let adapter = UnboundedAdapter()
+    let transport: any HTTPTransporting = adapter
+    let url = try #require(URL(string: "https://example.invalid/test"))
+    let (file, _) = try await transport.download(URLRequest(url: url)) { _, _ in }
+    defer { try? FileManager.default.removeItem(at: file) }
+    #expect(try Data(contentsOf: file) == Data([1]))
+    #expect(adapter.transfers.withLock { $0 } == 1)
+
+    let secrets = InMemorySecrets()
+    try secrets.save("device", as: .deviceToken)
+    try secrets.save(syntheticToken(claims: #"{"exp":4102444800}"#), as: .userToken)
+    let client = CloudClient(transport: adapter, tokens: TokenProvider(transport: adapter, secrets: secrets))
+    let progress: TransferProgress = { _, _ in Issue.record("An unsupported transfer reported progress") }
+    await #expect(throws: BoundedDownloadUnavailable.self) {
+        _ = try await client.blobFile(hash: "file", name: "doc.pdf", onProgress: progress)
+    }
+    await #expect(throws: BoundedDownloadUnavailable.self) {
+        _ = try await client.blobFile(hash: "file", name: "doc.pdf", expecting: 10, onProgress: progress)
+    }
+    #expect(adapter.transfers.withLock { $0 } == 1)
+}
+
+@Test("The final size is checked before file ownership passes to the caller", arguments: [false, true])
+func finalSizeIsCheckedAndLateCompletionIgnored(refuseOnProgress: Bool) async throws {
+    let router = DownloadRouter()
+    let session = URLSession(configuration: .ephemeral)
+    defer { session.invalidateAndCancel() }
+    let url = try #require(URL(string: "https://example.invalid/test"))
+    let task = session.downloadTask(with: url)
+    let location = try ScratchFile.write(Data(count: 11))
+    defer { try? FileManager.default.removeItem(at: location) }
+    let response = HTTPURLResponse.fake(for: URLRequest(url: url))
+
+    await #expect(throws: CloudError.oversizedResponse(bytes: 11, limit: 10)) {
+        let _: (URL, HTTPURLResponse) = try await withCheckedThrowingContinuation { continuation in
+            router.register(task.taskIdentifier, ceiling: .init(limitBytes: 10), onProgress: { _, _ in }, outcome: continuation)
+            if refuseOnProgress {
+                router.urlSession(session, downloadTask: task, didWriteData: 11, totalBytesWritten: 11, totalBytesExpectedToWrite: -1)
+            }
+            router.finishFile(task.taskIdentifier, at: location, response: response)
+            router.finishFile(task.taskIdentifier, at: location, response: response)
+        }
+    }
+    #expect(FileManager.default.fileExists(atPath: location.path))
+}

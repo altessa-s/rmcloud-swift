@@ -279,6 +279,18 @@ final class ScriptedTransport: HTTPTransporting {
         let response = HTTPURLResponse.fake(reply.status, for: request, headers: reply.headers)
         return (Data(reply.body.utf8), response)
     }
+
+    func download(
+        _ request: URLRequest, limitBytes: Int64, onProgress: @escaping TransferProgress
+    ) async throws -> (URL, HTTPURLResponse) {
+        let (body, response) = try await send(request)
+        let size = Int64(body.count)
+        if let error = DownloadCeiling(limitBytes: limitBytes).refusal(written: 0, expected: size) { throw error }
+        let file = try ScratchFile.write(body)
+        onProgress(size, size)
+        return (file, response)
+    }
+
 }
 
 // An account with no tablet on it cannot exchange its device token for a user
@@ -1021,4 +1033,53 @@ func productionEndpointsAreWellFormed() {
     let endpoints = CloudEndpoints.production
     #expect(endpoints.authHost.scheme == "https")
     #expect(endpoints.syncHost.scheme == "https")
+}
+
+@Test("A suspended token lookup respects a concurrent sync host demotion")
+func demotionDuringTokenLookup() async throws {
+    let transport = HeldTransport(body: syntheticToken(claims: #"{"tectonic":"eu"}"#))
+    let secrets = InMemorySecrets([.deviceToken: "device"])
+    let resolver = EndpointResolver(tokens: TokenProvider(transport: transport, secrets: secrets))
+    let lookup = Task { await resolver.endpoints() }
+    await transport.waitForRequest()
+    await resolver.syncHostFailed()
+    await transport.letThrough()
+    #expect(await lookup.value == .production)
+}
+
+@Test("A store error during the device-token recheck reaches the caller")
+func deviceRecheckPreservesStoreError() async throws {
+    let transport = HeldTransport(body: liveToken())
+    let secrets = InMemorySecrets([.deviceToken: "device"])
+    let tokens = TokenProvider(transport: transport, secrets: secrets)
+    let buying = Task { try await tokens.userToken() }
+    await transport.waitForRequest()
+    secrets.refusedRead.withLock { $0 = .deviceToken }
+    await transport.letThrough()
+    await #expect(throws: InMemorySecrets.Refused.self) { try await buying.value }
+}
+
+@Test("Failed user-token removal is reported on replacement and disconnect")
+func userTokenRemovalFailure() async throws {
+    let old = liveToken()
+    let secrets = InMemorySecrets([.deviceToken: "old", .userToken: old])
+    let tokens = TokenProvider(transport: ScriptedTransport([.init(body: "replacement")]), secrets: secrets)
+    secrets.refusedDeletion.withLock { $0 = .userToken }
+
+    await #expect(throws: InMemorySecrets.Refused.self) { try await tokens.registerDevice(oneTimeCode: "12345678") }
+    #expect(try secrets.secret(.deviceToken) == "old")
+    await #expect(throws: InMemorySecrets.Refused.self) { try await tokens.forgetDevice() }
+    #expect(try secrets.secret(.deviceToken) == "old")
+    secrets.refusedDeletion.withLock { $0 = nil }
+    try await tokens.forgetDevice()
+    await #expect(throws: CloudError.notRegistered) { try await tokens.userToken() }
+}
+
+@Test("A first registration succeeds when the old bearer is already absent")
+func registrationWithNoCachedBearer() async throws {
+    let secrets = InMemorySecrets()
+    secrets.refusedDeletion.withLock { $0 = .userToken }
+    let tokens = TokenProvider(transport: ScriptedTransport([.init(body: "new")]), secrets: secrets)
+    try await tokens.registerDevice(oneTimeCode: "12345678")
+    #expect(try secrets.secret(.deviceToken) == "new")
 }

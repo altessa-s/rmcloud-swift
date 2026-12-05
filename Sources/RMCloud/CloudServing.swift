@@ -4,6 +4,11 @@
 
 import Foundation
 
+/// The adapter cannot enforce a byte limit while receiving a file.
+public struct BoundedDownloadUnavailable: Error, Sendable {
+    public init() {}
+}
+
 /// Bytes by hash, and nothing else.
 ///
 /// Split out because whoever feeds a renderer wants exactly this: the two
@@ -65,16 +70,15 @@ public extension BlobFetching {
         try await blobFile(hash: hash, name: name, onProgress: { _, _ in })
     }
 
-    /// A double has no wire to overrun and no ceiling to keep — it hands back
-    /// what the fixture wrote. The client that does talk to a server overrides
-    /// this and keeps one.
+    /// Adapters that can enforce the declared size implement this operation.
+    /// Other adapters refuse before starting the transfer.
     func blobFile(
         hash: String,
         name: String,
         expecting size: Int64,
         onProgress: @escaping TransferProgress
     ) async throws -> URL {
-        try await blobFile(hash: hash, name: name, onProgress: onProgress)
+        throw BoundedDownloadUnavailable()
     }
 }
 

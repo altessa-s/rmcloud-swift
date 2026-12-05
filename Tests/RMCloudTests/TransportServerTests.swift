@@ -44,6 +44,24 @@ func aBodyPastTheCeilingIsRefused() async throws {
     }
 }
 
+@Test("An oversized buffered response reaches the wire log before it is refused")
+func oversizedResponseIsLogged() {
+    let request = URLRequest(url: URL.constant("https://sync.invalid/blob"))
+    let response = HTTPURLResponse.fake(503, for: request)
+    let over = URLSessionTransport.bodyLimit + 1
+    var recordedStatus: Int?
+    var recordedSize: Int?
+
+    #expect(throws: CloudError.oversizedResponse(bytes: over, limit: URLSessionTransport.bodyLimit)) {
+        _ = try URLSessionTransport.checkedResponse(Data(count: over), response, for: request) { http, body, _ in
+            recordedStatus = http.statusCode
+            recordedSize = body?.count
+        }
+    }
+    #expect(recordedStatus == 503)
+    #expect(recordedSize == over)
+}
+
 // A body one byte under is the other half of the same rule: a ceiling that
 // refuses everything is not a ceiling.
 @Test("A body at the ceiling is still answered")
@@ -345,4 +363,20 @@ private func settled<T: Sendable>(_ task: Task<T, any Error>) async -> (any Erro
     await until("the request to come back") { held.withLock { $0.done } }
     watching.cancel()
     return held.withLock { $0.error }
+}
+
+@Test("File uploads apply the in-memory limit to their reply")
+func uploadReplySizeLimit() async throws {
+    let server = try ScriptedServer()
+    defer { server.stop() }
+    let over = URLSessionTransport.bodyLimit + 1
+    let url = server.expect(.init(chunks: [Data(count: over)]))
+    let file = try ScratchFile.write(Data([1]))
+    defer { try? FileManager.default.removeItem(at: file) }
+
+    var request = URLRequest(url: url)
+    request.httpMethod = "PUT"
+    await #expect(throws: CloudError.oversizedResponse(bytes: over, limit: URLSessionTransport.bodyLimit)) {
+        _ = try await URLSessionTransport().upload(request, fromFile: file, onProgress: { _, _ in })
+    }
 }

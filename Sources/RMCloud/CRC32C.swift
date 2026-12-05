@@ -48,11 +48,21 @@ public enum CRC32C {
     /// CRC is a running value, so chunking costs nothing but the loop — and
     /// the loop, with its cancellation check, is `FileChunks`'s.
     public static func checksum(contentsOf file: URL) throws -> UInt32 {
-        var crc = seed
+        var crc = Accumulator()
         try FileChunks.forEach(in: file, ofSize: chunkSize) { chunk in
-            crc = update(crc, with: chunk)
+            crc.update(chunk)
         }
-        return finish(crc)
+        return crc.checksum
+    }
+
+    struct Accumulator {
+        private var value = seed
+        var checksum: UInt32 { finish(value) }
+        var googHash: String { header(for: checksum) }
+
+        mutating func update(_ data: Data) {
+            value = CRC32C.update(value, with: data)
+        }
     }
 
     /// The header value for a file on disk.

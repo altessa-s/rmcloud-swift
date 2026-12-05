@@ -19,8 +19,8 @@ public enum JWT {
     /// The decoded payload — the middle of the three dot-separated parts.
     /// `nil` when the string is not a JWT or its base64url does not decode.
     public static func payload(of token: String) -> Data? {
-        let parts = token.split(separator: ".")
-        guard parts.count == 3 else { return nil }
+        let parts = token.split(separator: ".", maxSplits: 3, omittingEmptySubsequences: false)
+        guard parts.count == 3, parts.allSatisfy({ !$0.isEmpty }) else { return nil }
 
         // base64url without padding — as in every JWT.
         var encoded = String(parts[1])

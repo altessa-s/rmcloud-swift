@@ -35,7 +35,7 @@ final class DownloadRouter: NSObject, URLSessionDownloadDelegate, Sendable {
     ) {
         completionHandler(followRedirect(response, to: request, on: task))
     }
-    private typealias Outcome = CheckedContinuation<(URL, HTTPURLResponse), any Error>
+    typealias Outcome = CheckedContinuation<(URL, HTTPURLResponse), any Error>
 
     private struct Waiting {
         let ceiling: DownloadCeiling
@@ -59,18 +59,16 @@ final class DownloadRouter: NSObject, URLSessionDownloadDelegate, Sendable {
             try await withCheckedThrowingContinuation { continuation in
                 // Filed before the task is started, so that no report can
                 // arrive before there is anybody to hand it to.
-                waiting.withLock {
-                    $0[task.taskIdentifier] = Waiting(
-                        ceiling: ceiling,
-                        onProgress: onProgress,
-                        outcome: continuation
-                    )
-                }
+                register(task.taskIdentifier, ceiling: ceiling, onProgress: onProgress, outcome: continuation)
                 task.resume()
             }
         } onCancel: {
             task.cancel()
         }
+    }
+
+    func register(_ task: Int, ceiling: DownloadCeiling, onProgress: @escaping TransferProgress, outcome: Outcome) {
+        waiting.withLock { $0[task] = Waiting(ceiling: ceiling, onProgress: onProgress, outcome: outcome) }
     }
 
     /// Wake one waiter exactly once: success comes from
@@ -103,8 +101,8 @@ final class DownloadRouter: NSObject, URLSessionDownloadDelegate, Sendable {
             // download by returning — and it takes the part-written file with
             // it. The `didCompleteWithError` that the cancellation brings
             // along finds no waiter and does nothing.
-            downloadTask.cancel()
             finish(downloadTask.taskIdentifier, .failure(refusal))
+            downloadTask.cancel()
             return
         }
         onProgress(totalBytesWritten, max(totalBytesExpectedToWrite, 0))
@@ -115,15 +113,26 @@ final class DownloadRouter: NSObject, URLSessionDownloadDelegate, Sendable {
         downloadTask: URLSessionDownloadTask,
         didFinishDownloadingTo location: URL
     ) {
+        finishFile(downloadTask.taskIdentifier, at: location, response: downloadTask.response)
+    }
+
+    func finishFile(_ task: Int, at location: URL, response: URLResponse?) {
+        // A late delegate callback leaves the URLSession-owned file in place.
+        guard let waiter = waiting.withLock({ $0.removeValue(forKey: task) }) else { return }
         do {
-            guard let response = downloadTask.response as? HTTPURLResponse else {
+            guard let response = response as? HTTPURLResponse else {
                 throw CloudError.malformedResponse("response is not HTTP")
             }
-            // The file lives only until this method returns — we claim it at
-            // once.
-            finish(downloadTask.taskIdentifier, .success((try ScratchFile.claim(location), response)))
+            let attributes = try FileManager.default.attributesOfItem(atPath: location.path)
+            guard let size = attributes[.size] as? NSNumber else {
+                throw CloudError.malformedResponse("download has no file size")
+            }
+            if let refusal = waiter.ceiling.refusal(written: size.int64Value, expected: response.expectedContentLength) {
+                throw refusal
+            }
+            waiter.outcome.resume(returning: (try ScratchFile.claim(location), response))
         } catch {
-            finish(downloadTask.taskIdentifier, .failure(error))
+            waiter.outcome.resume(throwing: error)
         }
     }
 

@@ -162,6 +162,7 @@ extension CloudError {
         case let (.writeRejected(leftStatus, leftDetail), .writeRejected(rightStatus, rightDetail)):
             leftStatus == rightStatus && leftDetail == rightDetail
         case let (.transport(left), .transport(right)): left == right
+        case let (.unsupportedOnThisPlatform(left), .unsupportedOnThisPlatform(right)): left == right
         case let (.nothingToAsk(left), .nothingToAsk(right)): left == right
         case let (.oversizedResponse(leftBytes, leftLimit), .oversizedResponse(rightBytes, rightLimit)):
             leftBytes == rightBytes && leftLimit == rightLimit

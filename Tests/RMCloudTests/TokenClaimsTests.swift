@@ -24,3 +24,11 @@ func theDeviceComesFromTheToken() {
     #expect(TokenProvider.device(fromUserToken: syntheticToken(claims: #"{"exp": 1}"#)) == nil)
     #expect(TokenProvider.device(fromUserToken: "not-a-token") == nil)
 }
+
+@Test("Extra separators do not shift JWT claims into the payload position")
+func jwtComponentBoundaries() {
+    let token = syntheticToken(claims: #"{"level":"test"}"#)
+    #expect(JWT.payload(of: "." + token) == nil)
+    #expect(JWT.payload(of: token + ".") == nil)
+    #expect(JWT.payload(of: token.replacingOccurrences(of: ".", with: "..")) == nil)
+}

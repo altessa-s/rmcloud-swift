@@ -350,3 +350,40 @@ func decodesContentTags() throws {
     )
     #expect(state.tags == ["b", "a"])
 }
+
+@Test("Metadata edits refuse a version that cannot advance")
+func metadataVersionMustAdvance() {
+    let data = Data(#"{"version":\#(Int.max)}"#.utf8)
+    let expected = CloudError.malformedResponse("metadata version cannot be incremented")
+    #expect(throws: expected) { try MetadataWriting.renamed(data, to: "new", modified: moment) }
+    #expect(throws: expected) { try MetadataWriting.rewritten(data, modified: moment) }
+}
+
+@Test("Nonfinite tablet timestamps use the missing-date defaults")
+func nonfiniteMetadataDates() throws {
+    let data = Data(#"{"visibleName":"A","type":"DocumentType","lastModified":"nan","createdTime":"inf"}"#.utf8)
+    let state = try DocumentState.decode(data)
+    #expect(state.modifiedDate == .distantPast)
+    #expect(state.createdDate == nil)
+}
+
+@Test("A carried tag is appended only once")
+func repeatedTagAddition() throws {
+    let updated = try ContentTagWriting.carryingTags(from: content, into: Data("{}".utf8), adding: ["a", "work", "a"], now: moment)
+    #expect(try tags(fields(updated)).map(\.name) == ["work", "a"])
+}
+
+@Test("An index with an odd file size can be written and read back")
+func negativeRecordSizeRoundTrips() throws {
+    let entries = try IndexParser.parse("3\naa:0:a:0:-9\nbb:0:b:0:2\n").entries
+    let text = IndexParser.serializeRoot(entries)
+    #expect(text.hasPrefix("4\n0:.:2:2\n"))
+    #expect(try IndexParser.parse(text).entries == entries)
+}
+
+@Test("Hash bytes consist of pairs of unsigned hex digits")
+func hexPairsAreUnsigned() {
+    #expect(Data(hexEncoded: "+1") == nil)
+    #expect(Data(hexEncoded: "-0") == nil)
+    #expect(Data(hexEncoded: "00aBFf") == Data([0, 0xab, 0xff]))
+}

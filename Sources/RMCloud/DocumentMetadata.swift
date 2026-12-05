@@ -53,7 +53,7 @@ struct DocumentMetadata: Decodable, Sendable {
     }
 
     var modifiedDate: Date {
-        guard let lastModified, let milliseconds = Double(lastModified) else {
+        guard let lastModified, let milliseconds = Double(lastModified), milliseconds.isFinite else {
             return .distantPast
         }
         return Date(timeIntervalSince1970: milliseconds / 1000)
@@ -62,7 +62,7 @@ struct DocumentMetadata: Decodable, Sendable {
     /// `nil` rather than a sentinel where the field is absent: Finder's
     /// creation column is better empty than showing 1970 on every folder.
     var createdDate: Date? {
-        guard let createdTime, let milliseconds = Double(createdTime) else { return nil }
+        guard let createdTime, let milliseconds = Double(createdTime), milliseconds.isFinite else { return nil }
         return Date(timeIntervalSince1970: milliseconds / 1000)
     }
 }

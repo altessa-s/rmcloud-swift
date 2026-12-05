@@ -165,3 +165,39 @@ func aResponseIsDescribed() throws {
     #expect(quiet.contains { $0.contains("\(body.count) bytes") })
     #expect(!quiet.contains { $0.contains("invalid root schema") })
 }
+
+@Test("Cookie values and signed locations stay private throughout the wire log")
+func privateHeaderAndURLComponents() {
+    let url = URL.constant("https://user:privatepass@example.org/p?sig=privatequery#privatefragment")
+    for (header, value) in [("Cookie", "session=privatecookie; preference=a"), ("X-Token", "privatetoken extra"),
+                            ("Location", url.absoluteString), ("Content-Location", url.absoluteString)] {
+        let line = WireLog.headerLine(field: header, value: value, arrow: "←").rendered(with: DigestMasker())
+        #expect(!line.contains("private"))
+    }
+    #expect(WireLog.safe(url) == "https://example.org/p (+1 query items)")
+    let error = URLError(.timedOut, userInfo: [NSURLErrorFailingURLErrorKey: url])
+    let line = WireLog.describe(error, for: URLRequest(url: url)).rendered(with: DigestMasker())
+    #expect(!line.contains("private"))
+    #expect(line.contains(String(error.errorCode)))
+}
+
+@Test("A redirected request keeps the original exchange body private")
+func redirectLogOmitsReplayedBody() {
+    var next = URLRequest(url: URL.constant("https://auth.invalid/next"))
+    next.httpBody = Data("private-registration".utf8)
+    next.setValue("text/plain", forHTTPHeaderField: "content-type")
+    let origin = CloudEndpoints.production.newDeviceToken
+    let lines = WireLog.describeRedirect(.fake(307, for: origin), to: next, origin: origin, level: .bodies)
+    #expect(!lines.rendered().joined().contains("private-registration"))
+}
+
+@Test("Disabled wire logging produces no redirect lines")
+func disabledRedirectLog() {
+    let next = URLRequest(url: URL.constant("https://auth.invalid/next"))
+    let registration = CloudEndpoints.production.newDeviceToken
+    let response = HTTPURLResponse.fake(307, for: registration)
+
+    for origin in [nil, registration, next.url] {
+        #expect(WireLog.describeRedirect(response, to: next, origin: origin, level: .off).isEmpty)
+    }
+}

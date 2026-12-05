@@ -79,8 +79,9 @@ extension CloudClient {
     public func blob(hash: String, name: String, verify: Bool = true) async throws -> Data {
         guard !hash.isEmpty else { throw CloudError.missingHash(name: name) }
         let data = try await authorizedData(for: await hosts().blob(hash: hash), name: name)
+        guard verify else { return data }
         let actual = ContentHash.blob(data)
-        guard !verify || actual == hash else {
+        guard actual == hash else {
             throw CloudError.hashMismatch(expected: hash, actual: actual)
         }
         return data

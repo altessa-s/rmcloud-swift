@@ -31,6 +31,10 @@ public enum ProtocolRequest {
         return request
     }
 
+    static func isCredentialExchange(_ url: URL?) -> Bool {
+        url?.path.contains("/token/json/") == true
+    }
+
     /// The name itself: `desktop/<version> (macos <version>)`, the shape the
     /// reMarkable desktop sends and the service is known to accept.
     ///

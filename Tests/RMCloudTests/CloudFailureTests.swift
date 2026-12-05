@@ -122,6 +122,22 @@ func aLateRefusalSparesTheReplacement() async throws {
     #expect(transport.requests.count == 1, "the late refusal cost a second exchange")
 }
 
+@Test("A late 401 cannot reinstate a newer token that was also refused")
+func lateRefusalKeepsNewerRejection() async throws {
+    let old = token(expiringAt: 4_102_444_800)
+    let newer = token(expiringAt: 4_102_444_801)
+    let fresh = token(expiringAt: 4_102_444_802)
+    let secrets = InMemorySecrets([.deviceToken: "device", .userToken: old])
+    let tokens = TokenProvider(transport: ScriptedTransport([.init(body: newer), .init(body: fresh)]), secrets: secrets)
+
+    #expect(try await tokens.userToken() == old)
+    await tokens.invalidateUserToken(old)
+    #expect(try await tokens.userToken() == newer)
+    await tokens.invalidateUserToken(newer)
+    await tokens.invalidateUserToken(old)
+    #expect(try await tokens.userToken() == fresh)
+}
+
 // A fast path answering from `cachedAt` alone would mean twenty hours from
 // whenever the token entered memory, whatever the token itself said. A token
 // inherited from the store with six minutes left would therefore be good for twenty
@@ -938,6 +954,7 @@ final class CountingSecrets: CloudSecretStoring {
 /// Once the script runs out it parks rather than answering, so the reconnect
 /// loop stops spinning and the test can close it down in its own time.
 final class ScriptedSockets: WebSocketConnecting {
+    let urls = Mutex<[URL]>([])
     private let outcomes: Mutex<[Result<[NotificationFrame], any Error>]>
     private let count = Mutex(0)
     private let handedOut = Mutex<[FrameQueue]>([])
@@ -958,6 +975,7 @@ final class ScriptedSockets: WebSocketConnecting {
     var sockets: [FrameQueue] { handedOut.withLock { $0 } }
 
     func connect(to request: URLRequest) async throws -> any WebSocketReceiving {
+        if let url = request.url { urls.withLock { $0.append(url) } }
         let mine = count.withLock { held -> Int in
             held += 1
             return held

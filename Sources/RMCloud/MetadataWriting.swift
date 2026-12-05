@@ -86,7 +86,7 @@ public enum MetadataWriting {
     public static func renamed(_ data: Data, to name: String, modified: Date) throws -> Data {
         var object = try decode(data)
         object["visibleName"] = name
-        markEdited(&object, at: modified)
+        try markEdited(&object, at: modified)
         return try encode(object)
     }
 
@@ -100,7 +100,7 @@ public enum MetadataWriting {
     /// last page is brought back onto it — where the record keeps one.
     public static func rewritten(_ data: Data, modified: Date, pageCount: Int? = nil) throws -> Data {
         var object = try decode(data)
-        raiseVersion(of: &object)
+        try raiseVersion(of: &object)
         object["lastModified"] = milliseconds(modified)
         if let pageCount, pageCount > 0, let opened = object["lastOpenedPage"] as? Int, opened >= pageCount {
             object["lastOpenedPage"] = pageCount - 1
@@ -118,7 +118,7 @@ public enum MetadataWriting {
     public static func moved(_ data: Data, to parent: String?, modified: Date) throws -> Data {
         var object = try decode(data)
         object["parent"] = parent ?? ""
-        markEdited(&object, at: modified)
+        try markEdited(&object, at: modified)
         return try encode(object)
     }
 
@@ -141,7 +141,7 @@ public enum MetadataWriting {
         var object = try decode(data)
         guard object["pinned"] as? Bool != isFavorite else { return data }
         object["pinned"] = isFavorite
-        markEdited(&object, at: modified)
+        try markEdited(&object, at: modified)
         return try encode(object)
     }
 
@@ -155,7 +155,7 @@ public enum MetadataWriting {
         var object = try decode(data)
         object["parent"] = parent ?? ""
         object["deleted"] = false
-        markEdited(&object, at: modified)
+        try markEdited(&object, at: modified)
         return try encode(object)
     }
 
@@ -168,7 +168,7 @@ public enum MetadataWriting {
     public static func movedToTrash(_ data: Data, modified: Date) throws -> Data {
         var object = try decode(data)
         object["parent"] = "trash"
-        markEdited(&object, at: modified)
+        try markEdited(&object, at: modified)
         return try encode(object)
     }
 
@@ -183,8 +183,8 @@ public enum MetadataWriting {
     /// three lines were the same five times over, and a sixth edit that
     /// forgot one of them would have shipped a record the tablet reads
     /// differently.
-    private static func markEdited(_ object: inout [String: Any], at modified: Date) {
-        raiseVersion(of: &object)
+    private static func markEdited(_ object: inout [String: Any], at modified: Date) throws {
+        try raiseVersion(of: &object)
         markMetadataModified(&object)
         object["lastModified"] = milliseconds(modified)
     }
@@ -214,8 +214,11 @@ public enum MetadataWriting {
     ///
     /// Where the field is there, it is raised, because every writer of a
     /// document file is expected to.
-    private static func raiseVersion(of object: inout [String: Any]) {
+    private static func raiseVersion(of object: inout [String: Any]) throws {
         guard let version = object["version"] as? Int else { return }
+        guard version < Int.max else {
+            throw CloudError.malformedResponse("metadata version cannot be incremented")
+        }
         object["version"] = version + 1
     }
 
@@ -223,7 +226,7 @@ public enum MetadataWriting {
     /// number in this field instead of a string is exactly the sort of
     /// difference the other client notices and we do not.
     public static func milliseconds(_ date: Date) -> String {
-        String(Int64((date.timeIntervalSince1970 * 1000).rounded()))
+        String(ContentTagWriting.milliseconds(date))
     }
 
     private static func decode(_ data: Data) throws -> [String: Any] {

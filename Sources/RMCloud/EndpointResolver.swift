@@ -89,6 +89,8 @@ public actor EndpointResolver {
     /// service on its own.
     public func endpoints() async -> CloudEndpoints {
         guard !pinned, !demoted, let region = await region() else { return configured }
+        // Demotion can occur while the token exchange is suspended.
+        guard !demoted else { return configured }
         guard let host = CloudEndpoints.tectonic(region: region) else { return configured }
         var resolved = configured
         resolved.syncHost = host
@@ -102,9 +104,14 @@ public actor EndpointResolver {
     /// where the socket is served from anyway on this account.
     public func notificationsHost() async -> URL {
         let endpoints = await endpoints()
-        guard !pinned else { return endpoints.notifications }
+        guard !pinned, !demoted else { return configured.notifications }
+
         let answer = await discovery(from: endpoints)
+        // Demotion supersedes both the published host and the fallback captured above.
+        guard !demoted else { return configured.notifications }
+
         let host = answer?.notificationsHost(region: await region(), sync: endpoints.syncHost)
+        guard !demoted else { return configured.notifications }
         return host.map(CloudEndpoints.notifications(on:)) ?? endpoints.notifications
     }
 

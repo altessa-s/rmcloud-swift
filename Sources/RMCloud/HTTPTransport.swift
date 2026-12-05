@@ -184,6 +184,19 @@ public struct URLSessionTransport: HTTPTransporting {
     /// were.
     public static let bodyLimit = 32 * 1024 * 1024
 
+    // Completion-based tasks have already buffered the reply when this limit is applied.
+    static func checkedResponse(
+        _ data: Data, _ response: HTTPURLResponse, for request: URLRequest,
+        log: (HTTPURLResponse, Data?, URLRequest) -> Void = WireLog.received
+    ) throws -> (Data, HTTPURLResponse) {
+        // Keep the HTTP diagnostics even when the caller cannot accept the body.
+        log(response, data, request)
+        guard data.count <= bodyLimit else {
+            throw CloudError.oversizedResponse(bytes: data.count, limit: bodyLimit)
+        }
+        return (data, response)
+    }
+
     public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         do {
             WireLog.sent(request)
@@ -191,19 +204,7 @@ public struct URLSessionTransport: HTTPTransporting {
             guard let http = response as? HTTPURLResponse else {
                 throw CloudError.malformedResponse("response is not HTTP")
             }
-            WireLog.received(http, body: data, for: request)
-            // Checked after the read, which bounds what travels onwards rather
-            // than what was allocated — and that is the whole of what it buys.
-            // Refusing on the declared length before the body arrives takes a
-            // delegate, and a delegate is set on a session rather than on a
-            // request: these are several hundred small requests to a sync, and
-            // giving each of them a session of its own to watch its length
-            // would trade the connection reuse between all of them for a check
-            // on a body that is a hundred and twenty bytes to the record.
-            guard data.count <= Self.bodyLimit else {
-                throw CloudError.oversizedResponse(bytes: data.count, limit: Self.bodyLimit)
-            }
-            return (data, http)
+            return try Self.checkedResponse(data, http, for: request)
         } catch let error as URLError {
             WireLog.failed(error, for: request)
             throw transportFailure(error)
@@ -310,8 +311,7 @@ public struct URLSessionTransport: HTTPTransporting {
         do {
             WireLog.sent(request)
             let (data, response) = try await sender.run(request, fromFile: file, in: session)
-            WireLog.received(response, body: data, for: request)
-            return (data, response)
+            return try Self.checkedResponse(data, response, for: request)
         } catch let error as URLError {
             WireLog.failed(error, for: request)
             throw transportFailure(error)

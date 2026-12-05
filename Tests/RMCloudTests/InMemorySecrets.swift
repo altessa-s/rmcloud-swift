@@ -26,6 +26,8 @@ final class InMemorySecrets: CloudSecretStoring {
     struct Refused: Error {}
 
     private let storage = Mutex<[CloudSecret: String]>([:])
+    let refusedRead = Mutex<CloudSecret?>(nil)
+    let refusedDeletion = Mutex<CloudSecret?>(nil)
     private let refusing = Mutex(false)
 
     init(_ initial: [CloudSecret: String] = [:]) {
@@ -38,7 +40,8 @@ final class InMemorySecrets: CloudSecretStoring {
     }
 
     func secret(_ which: CloudSecret) throws -> String? {
-        storage.withLock { $0[which] }
+        if refusedRead.withLock({ $0 == which }) { throw Refused() }
+        return storage.withLock { $0[which] }
     }
 
     func save(_ value: String, as which: CloudSecret) throws {
@@ -46,7 +49,7 @@ final class InMemorySecrets: CloudSecretStoring {
     }
 
     func forget(_ which: CloudSecret) throws {
-        if refusing.withLock({ $0 }) { throw Refused() }
+        if refusing.withLock({ $0 }) || refusedDeletion.withLock({ $0 == which }) { throw Refused() }
         storage.withLock { $0[which] = nil }
     }
 }

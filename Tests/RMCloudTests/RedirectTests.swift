@@ -56,6 +56,25 @@ func aRedirectInsideTheOriginKeepsTheToken() {
     #expect(carriesToken(hop(from: "https://Sync.Host/a", to: "HTTPS://sync.host/b")))
 }
 
+@Test("WebSocket redirects retain authorization only within the handshake origin", arguments: [
+    ("wss://sync.host", "wss://sync.host:443", true),
+    ("ws://sync.host", "ws://sync.host:80", true),
+    ("wss://sync.host", "https://sync.host", true),
+    ("http://sync.host:80", "ws://sync.host", true),
+    ("wss://sync.host:8443", "https://sync.host:8443", true),
+    ("wss://sync.host", "http://sync.host:443", false),
+    ("ws://sync.host", "https://sync.host:80", false),
+    ("wss://sync.host", "https://sync.host:8443", false),
+    ("wss://sync.host", "https://other.host", false),
+])
+func webSocketRedirectAuthorization(from: String, to: String, expected: Bool) {
+    let original = authorized(URL.constant(from))
+    let redirect = URLRequest(url: URL.constant(to))
+
+    #expect(carriesToken(hop(from: from, to: to)) == expected)
+    #expect(carriesToken(Redirects.followed(redirect, from: original.url, startedAt: original)) == expected)
+}
+
 @Test("A second hop elsewhere is not handed the token back")
 func aSecondHopElsewhereDoesNotGetTheTokenBack() {
     let started = authorized(
@@ -204,4 +223,19 @@ func aDownloadDropsTheTokenOffTheOrigin() async throws {
     #expect(response.statusCode == 200)
     #expect(authorization(seen: url, server: server) == token)
     #expect(authorization(seen: target, server: server) == nil, "the user token was carried to storage")
+}
+
+@Test("Credential exchanges can redirect only within their configured origin")
+func credentialRedirectOrigin() {
+    let origin = CloudEndpoints.production.newDeviceToken
+    let session = URLSession(configuration: .ephemeral)
+    defer { session.invalidateAndCancel() }
+    let task = session.dataTask(with: ProtocolRequest.to(origin, method: "POST"))
+    defer { task.cancel() }
+
+    let response = HTTPURLResponse.fake(307, for: origin)
+    let inside = URLRequest(url: origin.appending(path: "next"))
+    let outside = URLRequest(url: URL.constant("https://storage.invalid/next"))
+    #expect(followRedirect(response, to: inside, on: task)?.url == inside.url)
+    #expect(followRedirect(response, to: outside, on: task) == nil)
 }

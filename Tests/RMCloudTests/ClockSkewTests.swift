@@ -114,3 +114,11 @@ func aTokenPastItsLifeIsStillReplaced() async throws {
     #expect(try secrets.secret(.userToken) == bought)
     #expect(transport.requests.count == 1)
 }
+
+@Test("An unrepresentable issuance time cannot calibrate the account clock")
+func malformedIssuanceTime() async throws {
+    let bought = syntheticToken(claims: #"{"iat":1e30}"#)
+    let provider = TokenProvider(transport: ScriptedTransport([.init(body: bought)]), secrets: InMemorySecrets([.deviceToken: "device"]))
+    #expect(try await provider.userToken() == bought)
+    #expect(await provider.clockSkew == nil)
+}

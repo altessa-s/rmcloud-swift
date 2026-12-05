@@ -74,27 +74,41 @@ public enum WireLog {
     /// into a log would say less than that.
     static func receivedFile(
         _ response: HTTPURLResponse,
-        bytes: Int64,
+        bytes: @autoclosure () -> Int64,
         for request: URLRequest
     ) {
         guard isOn else { return }
         for line in describe(response, body: nil, for: request, level: level) { write(line) }
-        write("  ← body: \(bytes, .public) bytes into a file")
+        write("  ← body: \(bytes(), .public) bytes into a file")
     }
 
     /// Redirects are followed by `URLSession` without a word, and this is the
     /// word. The protocol is known to answer a blob write with a signed
     /// storage URL, and a hop nobody sees is a hop nobody can suspect.
-    static func redirected(from response: HTTPURLResponse, to request: URLRequest) {
+    static func redirected(from response: HTTPURLResponse, to request: URLRequest, origin: URL?) {
         guard isOn else { return }
-        write("→→ \(response.statusCode, .public) redirect to \(safe(request.url), .public)")
-        for line in describe(request, level: level) { write(line) }
+        for line in describeRedirect(response, to: request, origin: origin, level: level) { write(line) }
+    }
+
+    static func describeRedirect(
+        _ response: HTTPURLResponse, to request: URLRequest, origin: URL?, level: Level
+    ) -> [LogMessage] {
+        guard level != .off else { return [] }
+
+        // The body was logged at its original endpoint, where its credential policy is known.
+        let detail: Level = origin == nil || ProtocolRequest.isCredentialExchange(origin) ? .headers : level
+        return ["→→ \(response.statusCode, .public) redirect to \(safe(request.url), .public)"] + describe(request, level: detail)
     }
 
     static func failed(_ error: any Error, for request: URLRequest) {
         guard isOn else { return }
-        let failure = String(describing: error)
-        write("←! \(method(of: request), .public) \(safe(request.url), .public) — \(failure, .public)")
+        write(describe(error, for: request))
+    }
+
+    static func describe(_ error: any Error, for request: URLRequest) -> LogMessage {
+        // URL errors can include the original signed URL in their userInfo.
+        let failure = error as NSError
+        return "←! \(method(of: request), .public) \(safe(request.url), .public) — \(failure.domain, .public) \(failure.code, .public)"
     }
 
     // MARK: - What the lines say
@@ -163,7 +177,7 @@ public enum WireLog {
         arrow: String,
         level: Level
     ) -> LogMessage? {
-        if carriesCredentialBody(request.url) {
+        if ProtocolRequest.isCredentialExchange(request.url) {
             guard let body, !body.isEmpty else { return nil }
             return "\(arrow, .public) body: \(body.count, .public) bytes (credential exchange — never printed)"
         }
@@ -186,13 +200,6 @@ public enum WireLog {
         guard let text = String(data: data.prefix(bodyLimit), encoding: .utf8) else { return nil }
         let tail = data.count > bodyLimit ? "… (\(data.count) bytes in all)" : ""
         return text.replacingOccurrences(of: "\n", with: "\n     ") + tail
-    }
-
-    /// The auth exchange carries the credential in the body itself: the
-    /// registration answer IS the device token and the renewal answer IS
-    /// the user token, so header masking cannot help there.
-    static func carriesCredentialBody(_ url: URL?) -> Bool {
-        url?.path.contains("/token/json/") == true
     }
 
     static func isReadable(_ contentType: String?) -> Bool {
@@ -221,11 +228,17 @@ public enum WireLog {
     /// The scheme is split off and printed — telling a `Bearer` from a `Basic`
     /// in a log is worth having, and it is not the secret.
     static func headerLine(field: String, value: String, arrow: String) -> LogMessage {
+        if ["location", "content-location"].contains(field.lowercased()) {
+            return "\(arrow, .public) \(field, .public): \(safe(URL(string: value)), .public)"
+        }
         guard tag(for: field) == .secret else {
             return "\(arrow, .public) \(field, .public): \(value, .public)"
         }
         let parts = value.split(separator: " ", maxSplits: 1)
-        guard parts.count == 2 else {
+        // Only an authorization scheme is public. Cookie and token values can contain spaces.
+        guard ["authorization", "proxy-authorization"].contains(field.lowercased()),
+              parts.count == 2, ["bearer", "basic"].contains(parts[0].lowercased())
+        else {
             return "\(arrow, .public) \(field, .public): \(value, .secret)"
         }
         return "\(arrow, .public) \(field, .public): \(parts[0], .public) \(parts[1], .secret)"
@@ -246,11 +259,14 @@ public enum WireLog {
     static func safe(_ url: URL?) -> String {
         guard let url else { return "<no url>" }
         guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
-            return url.absoluteString
+            return "<unprintable url>"
         }
         let count = parts.queryItems?.count ?? 0
         parts.query = nil
-        let base = parts.string ?? url.absoluteString
+        parts.fragment = nil
+        parts.user = nil
+        parts.password = nil
+        let base = parts.string ?? "<unprintable url>"
         return count == 0 ? base : "\(base) (+\(count) query items)"
     }
 

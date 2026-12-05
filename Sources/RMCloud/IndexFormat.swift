@@ -148,15 +148,15 @@ public enum IndexParser {
         // at all and the whole file was one header; and `.whitespaces` leaves
         // a `\r` on, so the header then read as an unknown schema `4\r`.
         var lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .lazy.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .makeIterator()
 
-        guard let header = lines.first, !header.isEmpty else {
+        guard let header = lines.next(), !header.isEmpty else {
             throw CloudError.malformedIndex(line: "", reason: "empty index")
         }
         guard let schema = SchemaVersion(rawValue: header) else {
             throw CloudError.unsupportedSchema(header)
         }
-        lines.removeFirst()
 
         var declared: Int?
         if schema == .v4 {
@@ -167,19 +167,20 @@ public enum IndexParser {
             // word. In `.editing` that is worse than a display fault — the
             // writer re-serialises the very list it parsed and puts it back,
             // so a record eaten here would disappear from the cloud.
-            guard let line = lines.first, let count = countedRecords(in: line) else {
+            let line = lines.next() ?? ""
+            guard let count = countedRecords(in: line) else {
                 throw CloudError.malformedIndex(
-                    line: lines.first ?? "",
+                    line: line,
                     reason: "expected a v4 count line of the form 0:<owner>:<count>:<size>"
                 )
             }
-            lines.removeFirst()
             declared = count
         }
 
-        let entries = try lines
-            .filter { !$0.isEmpty }
-            .map(parseEntry)
+        var entries: [IndexEntry] = []
+        while let line = lines.next() {
+            if !line.isEmpty { entries.append(try parseEntry(line)) }
+        }
 
         // A counter that disagrees with the real number of records is not
         // fatal: losing the whole library over it is worse than showing it as
@@ -202,7 +203,7 @@ public enum IndexParser {
     /// and the document's own identifier inside one, and this parser is handed
     /// both without being told which.
     private static func countedRecords(in line: String) -> Int? {
-        let fields = line.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        let fields = line.split(separator: ":", omittingEmptySubsequences: false)
         guard fields.count == 4,
               fields[0] == IndexEntry.fileType,
               let count = Int(fields[2]), count >= 0,
@@ -225,7 +226,7 @@ public enum IndexParser {
     /// the document, and totals are added up with `totalBytes`, which
     /// saturates instead of trapping.
     public static func parseEntry(_ line: String) throws -> IndexEntry {
-        let fields = line.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        let fields = line.split(separator: ":", omittingEmptySubsequences: false)
         guard fields.count == 5 else {
             throw CloudError.malformedIndex(line: line, reason: "expected 5 fields, got \(fields.count)")
         }
@@ -236,9 +237,9 @@ public enum IndexParser {
             throw CloudError.malformedIndex(line: line, reason: "size field is not a number")
         }
         return IndexEntry(
-            hash: fields[0],
-            type: fields[1],
-            documentID: fields[2],
+            hash: String(fields[0]),
+            type: String(fields[1]),
+            documentID: String(fields[2]),
             subfiles: subfiles,
             size: size
         )
@@ -289,18 +290,14 @@ public enum IndexParser {
     /// days with nothing saying so until the server did.
     private static func serialize(_ entries: [IndexEntry], owner: String) -> String {
         let ordered = entries.sorted { $0.documentID < $1.documentID }
-        let totalSize = ordered.totalBytes { $0.size }
-        return join(
-            [SchemaVersion.v4.rawValue, "0:\(owner):\(ordered.count):\(totalSize)"]
-                + ordered.map(\.line)
-        )
-    }
-
-    /// Every line is terminated, the last one included: rmapi writes a
-    /// newline after each, and in content-addressed storage a byte of
-    /// difference is a different hash.
-    private static func join(_ lines: [String]) -> String {
-        lines.map { $0 + "\n" }.joined()
+        // Preserve odd record sizes on the wire. Only byte counts contribute to the v4 total.
+        let totalSize = ordered.totalBytes { max(0, $0.size) }
+        var text = "\(SchemaVersion.v4.rawValue)\n0:\(owner):\(ordered.count):\(totalSize)\n"
+        for entry in ordered {
+            text += entry.line
+            text += "\n"
+        }
+        return text
     }
 }
 
@@ -316,9 +313,14 @@ public enum ContentHash {
     /// whole — that is precisely what downloading into a file avoids. The
     /// loop, with its cancellation check at every chunk, is `FileChunks`'s.
     public static func blob(contentsOf file: URL) throws -> String {
+        try blob(contentsOf: file, observing: { _ in })
+    }
+
+    static func blob(contentsOf file: URL, observing consume: (Data) -> Void) throws -> String {
         var hasher = SHA256()
         try FileChunks.forEach(in: file, ofSize: chunkSize) { chunk in
             hasher.update(data: chunk)
+            consume(chunk)
         }
         return hasher.finalize().hexString
     }
@@ -342,17 +344,24 @@ public enum ContentHash {
 
 public extension Data {
     init?(hexEncoded string: String) {
-        guard string.count.isMultiple(of: 2) else { return nil }
-        var bytes = [UInt8]()
-        bytes.reserveCapacity(string.count / 2)
-        var index = string.startIndex
-        while index < string.endIndex {
-            let next = string.index(index, offsetBy: 2)
-            guard let byte = UInt8(string[index..<next], radix: 16) else { return nil }
-            bytes.append(byte)
-            index = next
+        let digits = string.utf8
+        guard digits.count.isMultiple(of: 2) else { return nil }
+        self.init(capacity: digits.count / 2)
+
+        var pairs = digits.makeIterator()
+        while let high = pairs.next(), let low = pairs.next() {
+            guard let upper = Self.hexDigit(high), let lower = Self.hexDigit(low) else { return nil }
+            append(upper << 4 | lower)
         }
-        self.init(bytes)
+    }
+
+    private static func hexDigit(_ byte: UInt8) -> UInt8? {
+        switch byte {
+        case 48...57: byte - 48       // 0...9
+        case 65...70: byte - 65 + 10  // A...F
+        case 97...102: byte - 97 + 10 // a...f
+        default: nil
+        }
     }
 }
 

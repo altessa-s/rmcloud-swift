@@ -104,15 +104,24 @@ enum Redirects {
               let host = one.host()?.lowercased(),
               let otherHost = other.host()?.lowercased()
         else { return false }
-        return scheme == otherScheme && host == otherHost && port(of: one) == port(of: other)
+        let transport = handshakeScheme(scheme)
+        guard transport == handshakeScheme(otherScheme), host == otherHost else { return false }
+
+        let impliedPort = defaultPort(for: transport)
+        return (one.port ?? impliedPort) == (other.port ?? impliedPort)
     }
 
-    /// The port a URL is really on: the one it names, or the one its scheme
-    /// implies. `nil` for a scheme with no default — and that answers `nil` on
-    /// both sides only when the schemes match, which is checked first.
-    private static func port(of url: URL) -> Int? {
-        if let port = url.port { return port }
-        switch url.scheme?.lowercased() {
+    // A WebSocket handshake redirect can spell its origin using either URL scheme.
+    private static func handshakeScheme(_ scheme: String) -> String {
+        switch scheme {
+        case "wss": return "https"
+        case "ws": return "http"
+        default: return scheme
+        }
+    }
+
+    private static func defaultPort(for scheme: String) -> Int? {
+        switch scheme {
         case "https": return 443
         case "http": return 80
         default: return nil
@@ -131,11 +140,16 @@ func followRedirect(
     _ response: HTTPURLResponse,
     to request: URLRequest,
     on task: URLSessionTask
-) -> URLRequest {
+) -> URLRequest? {
+    let original = task.originalRequest
+    // The registration body contains the one-time code. Stripping a header cannot protect it.
+    if ProtocolRequest.isCredentialExchange(original?.url),
+       !Redirects.sameOrigin(original?.url, request.url) { return nil }
+
     let following = Redirects.followed(
         request,
         from: response.url ?? task.currentRequest?.url,
-        startedAt: task.originalRequest
+        startedAt: original
     )
     if following.value(forHTTPHeaderField: Redirects.authorization)
         != request.value(forHTTPHeaderField: Redirects.authorization) {
@@ -146,6 +160,6 @@ func followRedirect(
             "redirect leaves the origin: the token is not carried to \(following.url?.host() ?? "elsewhere", .public)"
         )
     }
-    WireLog.redirected(from: response, to: following)
+    WireLog.redirected(from: response, to: following, origin: original?.url)
     return following
 }

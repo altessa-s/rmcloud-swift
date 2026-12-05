@@ -31,13 +31,14 @@ extension CloudClient {
         contentType: String? = nil
     ) async throws -> String {
         let hash = ContentHash.blob(data)
+        let checksum = CRC32C.googHash(data)
         let url = await hosts().blob(hash: hash)
         try await withReauth { token in
             var request = blobPut(
                 url,
                 name: name,
                 token: token,
-                checksum: CRC32C.googHash(data),
+                checksum: checksum,
                 contentType: contentType ?? Self.contentType(forName: name)
             )
             request.httpBody = data
@@ -52,16 +53,9 @@ extension CloudClient {
 
     /// Upload a file from disk, reporting progress.
     ///
-    /// The same request as `upload(_:name:)`, with one difference that runs
-    /// all the way through it: the bytes are never held in memory. The hash
-    /// and the checksum are both taken in chunks, and the body is streamed
-    /// off disk — an uploaded original runs to hundreds of megabytes, and
-    /// this path lives inside the file provider extension.
-    ///
-    /// The file is read three times over: to hash, to checksum, to send.
-    /// That is deliberate. One pass would mean holding the document, and the
-    /// disk is cheaper than the memory the system would kill us for. The first
-    /// two passes happen off the actor — see `fingerprint(of:)`.
+    /// One off-actor pass over the file computes both its SHA-256 hash and its
+    /// CRC32C checksum in chunks. Each upload attempt then streams the file
+    /// from disk, keeping memory use bounded for large originals.
     public func upload(
         contentsOf file: URL,
         name: String,
@@ -123,27 +117,12 @@ extension CloudClient {
 
     /// The hash and the checksum of a file, taken off the actor.
     ///
-    /// Both are full passes over the document — up to the five hundred
-    /// megabytes an upload is allowed — and taken inline, before the first
-    /// `await`, they would be passes the whole client stood still for: no
-    /// download, no root read, nothing else this process asks of the cloud
-    /// could be served while one upload combed through its file. `blobFile`
-    /// hashes in a detached task for the same reason; this is the same rule
-    /// on the writing side, and the reason is the same one the project states
-    /// for parsing and rendering.
-    ///
-    /// One task for the two of them: they are consecutive reads of the same
-    /// file with nothing to say to each other, and the caller wants both or
-    /// neither. A detached task inherits no cancellation, so the caller's is
-    /// handed over by hand — `ContentHash` and `CRC32C` both check it at every
-    /// chunk, and a document nobody is waiting for any more must not go on
-    /// being read.
+    /// Feed each chunk to both digests so large uploads need only one fingerprinting read.
     private static func fingerprint(of file: URL) async throws -> (hash: String, checksum: String) {
         let measuring = Task.detached {
-            (
-                hash: try ContentHash.blob(contentsOf: file),
-                checksum: try CRC32C.googHash(contentsOf: file)
-            )
+            var crc = CRC32C.Accumulator()
+            let hash = try ContentHash.blob(contentsOf: file) { crc.update($0) }
+            return (hash, crc.googHash)
         }
         return try await withTaskCancellationHandler {
             try await measuring.value

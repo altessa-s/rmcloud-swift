@@ -183,6 +183,41 @@ func theRegionHostIsGivenUpOn() async throws {
     #expect(await resolver.endpoints().syncHost == CloudEndpoints.production.syncHost)
 }
 
+@Test("Demotion during discovery applies to the pending socket and later lookups", arguments: [
+    #"{"notifications":"eu.tectonic.remarkable.com"}"#, "",
+])
+func notificationDemotionDuringDiscovery(body: String) async throws {
+    let transport = GatedTransport(body: body)
+    let resolver = EndpointResolver(transport: transport, tokens: try provider(region: "eu"))
+    let lookup = Task { await resolver.notificationsHost() }
+    await until("discovery to begin") { !transport.requests.isEmpty }
+    await resolver.syncHostFailed()
+    transport.release()
+
+    #expect(await lookup.value == CloudEndpoints.production.notifications)
+    #expect(await resolver.notificationsHost() == CloudEndpoints.production.notifications)
+}
+
+@Test("Demotion while cross-checking the discovered region uses the configured socket")
+func notificationDemotionDuringRegionCheck() async throws {
+    let original = token(region: "eu")
+    let renewal = GatedTransport(body: token(region: "eu", expiringAt: 4_102_444_801))
+    let secrets = InMemorySecrets([.deviceToken: "device", .userToken: original])
+    let tokens = TokenProvider(transport: renewal, secrets: secrets)
+    let discovery = GatedTransport(body: #"{"notifications":"eu.tectonic.remarkable.com"}"#)
+    let resolver = EndpointResolver(transport: discovery, tokens: tokens)
+
+    let lookup = Task { await resolver.notificationsHost() }
+    await until("discovery to begin") { !discovery.requests.isEmpty }
+    await tokens.invalidateUserToken(original)
+    discovery.release()
+    await until("the region cross-check to renew the token") { !renewal.requests.isEmpty }
+    await resolver.syncHostFailed()
+    renewal.release()
+
+    #expect(await lookup.value == CloudEndpoints.production.notifications)
+}
+
 // Falling back is about the host we chose, not about the network being away.
 // A device out of range answers `-1009` for every address equally, and reading
 // that as "the region host is wrong" would move an account off its own host

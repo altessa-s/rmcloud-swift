@@ -90,7 +90,7 @@ is added, not fall into an `@unknown default`.
 ```swift
 dependencies: [
     .package(path: "../rmcloud-swift"),
-    // or .package(url: "…/rmcloud-swift.git", from: "1.0.0")
+    // or .package(url: "…/rmcloud-swift.git", from: "0.14.1")
 ],
 targets: [
     .target(
@@ -105,7 +105,7 @@ targets: [
 `RedactLog` comes with it: SwiftPM resolves it from its own repository at the pinned tag, so a consumer names nothing else. A consumer that also
 depends on `RedactLog` itself has to accept the same version — the pin is exact on purpose.
 
-**As a binary.** A release attaches `RMCloud.xcframework.zip`, a dynamic framework of both macOS slices, and the consumer names it as a binary target:
+**As a binary.** A release attaches `RMCloud.xcframework.zip`, a dynamic framework for macOS, iOS and the iOS Simulator, and the consumer names it as a binary target:
 
 ```swift
 targets: [
@@ -149,7 +149,8 @@ Scripts/fetch-redactlog.sh                                  # the RedactLog it l
 
 `Package.swift` is the real project; `project.yml` beside it declares the same sources once more as a framework target, because SwiftPM cannot produce
 a `.framework` — archiving its library product leaves a bare `.o`. The script generates that project with XcodeGen, archives it for macOS (arm64 and
-x86_64), checks that what came out is a dynamic framework of both slices, and wraps it. The generated project is not committed.
+x86_64), iOS (arm64) and the iOS Simulator (arm64 and x86_64), checks that each is a dynamic framework with every slice it should have, and wraps
+them. The generated project is not committed.
 
 ## Releasing
 
@@ -182,6 +183,6 @@ RMCLOUD_VERSION=1.2.0 Scripts/build-xcframework.sh
 
 ## Tests
 
-`swift test` — 175 of them, and they are the specification: what the client does when the wire answers well, what it does when it answers badly, what
+`swift test` — 225 of them, and they are the specification: what the client does when the wire answers well, what it does when it answers badly, what
 it writes byte for byte, and a real local server driven end to end. The doubles are here too, a scripted transport and a queue of socket frames,
 because a package that cannot be tested without the application it came out of has not actually left.

@@ -40,13 +40,17 @@ public enum ContentTagWriting {
     public static func tagged(_ data: Data, _ names: [String], now: Date) throws -> Data {
         var object = try decode(data)
         let existing = (object["tags"] as? [[String: Any]]) ?? []
+
         guard existing.compactMap({ $0["name"] as? String }) != names else { return data }
 
         var stamps: [String: Any] = [:]
+
         for tag in existing {
             guard let name = tag["name"] as? String, let stamp = tag["timestamp"] else { continue }
+
             stamps[name] = stamp
         }
+
         object["tags"] = names.map { name in
             ["name": name, "timestamp": stamps[name] ?? milliseconds(now)]
         }
@@ -76,9 +80,11 @@ public enum ContentTagWriting {
         var object = try decode(new)
         let kept = (try decode(old)["tags"] as? [[String: Any]]) ?? []
         var known = Set(kept.compactMap { $0["name"] as? String })
-        object["tags"] = kept + names.filter { known.insert($0).inserted }.map {
-            ["name": $0, "timestamp": milliseconds(now)]
-        }
+        object["tags"] =
+            kept
+            + names.filter { known.insert($0).inserted }.map {
+                ["name": $0, "timestamp": milliseconds(now)]
+            }
         return try encode(object)
     }
 
@@ -89,23 +95,28 @@ public enum ContentTagWriting {
         Int64((date.timeIntervalSince1970 * 1000).rounded())
     }
 
+    /// Parse content JSON into a dictionary, reporting malformed input as a protocol error.
     private static func decode(_ data: Data) throws -> [String: Any] {
         // Bytes that are not JSON at all are the protocol's fault, the same as
         // JSON of the wrong shape, and are reported in the protocol's own
         // error: a caller sorting what went wrong should not have to know
         // that `JSONSerialization` speaks in `NSError`.
         let parsed: Any
+
         do {
             parsed = try JSONSerialization.jsonObject(with: data)
         } catch {
             throw CloudError.malformedResponse("content is not JSON: \(error.localizedDescription)")
         }
+
         guard let object = parsed as? [String: Any] else {
             throw CloudError.malformedResponse("content is not a JSON object")
         }
+
         return object
     }
 
+    /// Serialise content JSON with sorted keys so equal content gives equal bytes.
     private static func encode(_ object: [String: Any]) throws -> Data {
         // Sorted for the reason `MetadataWriting` sorts: the storage is
         // content-addressed, and a dictionary's order is not stable between

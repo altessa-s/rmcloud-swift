@@ -3,14 +3,16 @@
 // found in the LICENSE file.
 
 import Foundation
-#if canImport(FoundationNetworking)
-import FoundationNetworking
-#endif
 import Synchronization
+
+#if canImport(FoundationNetworking)
+    import FoundationNetworking
+#endif
 
 /// The network abstraction: it lets the client be run in tests without a
 /// server.
 public protocol HTTPTransporting: Sendable {
+    /// Perform a request and return the whole response body.
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse)
 
     /// Download the body into a temporary file, reporting progress.
@@ -54,10 +56,11 @@ public protocol HTTPTransporting: Sendable {
     ) async throws -> (Data, HTTPURLResponse)
 }
 
-public extension HTTPTransporting {
+/// Default behaviour shared by every transport.
+extension HTTPTransporting {
     /// The default implementation goes through `send`. Doubles in tests have
     /// no need for the file path, yet they must answer both calls alike.
-    func download(
+    public func download(
         _ request: URLRequest,
         onProgress: @escaping TransferProgress
     ) async throws -> (URL, HTTPURLResponse) {
@@ -68,7 +71,7 @@ public extension HTTPTransporting {
     }
 
     /// Refuse before starting a transfer when the adapter cannot enforce its limit.
-    func download(
+    public func download(
         _ request: URLRequest,
         limitBytes: Int64,
         onProgress: @escaping TransferProgress
@@ -81,7 +84,7 @@ public extension HTTPTransporting {
     /// without implementing anything. That is fine for fixtures; the
     /// production transport overrides this precisely so real documents never
     /// take this path.
-    func upload(
+    public func upload(
         _ request: URLRequest,
         fromFile file: URL,
         onProgress: @escaping TransferProgress
@@ -101,7 +104,7 @@ public extension HTTPTransporting {
     /// One status keeps them — a 402 says which of the plan's limits was met,
     /// and it is the only place the service explains itself — and a caller
     /// whose body went straight to a file may leave it out.
-    func validate(
+    public func validate(
         _ response: HTTPURLResponse,
         body: Data? = nil,
         unauthorizedAs unauthorized: CloudError = .unauthorized
@@ -112,6 +115,7 @@ public extension HTTPTransporting {
     }
 }
 
+/// The production transport, backed by `URLSession`.
 public struct URLSessionTransport: HTTPTransporting {
     /// Internal rather than private so that a test can ask what a transport
     /// nobody configured is running on. The configuration is the only part of
@@ -119,6 +123,7 @@ public struct URLSessionTransport: HTTPTransporting {
     /// decides whether the answers are written to disk.
     let session: URLSession
 
+    /// Create a transport over `session`, which defaults to the shared no-cache requests session.
     public init(session: URLSession = requests) {
         self.session = session
     }
@@ -184,26 +189,33 @@ public struct URLSessionTransport: HTTPTransporting {
     /// were.
     public static let bodyLimit = 32 * 1024 * 1024
 
-    // Completion-based tasks have already buffered the reply when this limit is applied.
+    /// Apply the response limit to an already buffered reply and log it.
+    ///
+    /// Completion-based tasks have already buffered the reply when this limit is applied.
     static func checkedResponse(
         _ data: Data, _ response: HTTPURLResponse, for request: URLRequest,
         log: (HTTPURLResponse, Data?, URLRequest) -> Void = WireLog.received
     ) throws -> (Data, HTTPURLResponse) {
         // Keep the HTTP diagnostics even when the caller cannot accept the body.
         log(response, data, request)
+
         guard data.count <= bodyLimit else {
             throw CloudError.oversizedResponse(bytes: data.count, limit: bodyLimit)
         }
+
         return (data, response)
     }
 
+    /// Send a request through the session and return the buffered body with its HTTP response.
     public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         do {
             WireLog.sent(request)
             let (data, response) = try await session.data(for: request)
+
             guard let http = response as? HTTPURLResponse else {
                 throw CloudError.malformedResponse("response is not HTTP")
             }
+
             return try Self.checkedResponse(data, http, for: request)
         } catch let error as URLError {
             WireLog.failed(error, for: request)
@@ -239,12 +251,14 @@ public struct URLSessionTransport: HTTPTransporting {
     /// only; downloads share one pool per process, which is the whole point of
     /// this one.
     private static let router = DownloadRouter()
+    /// The session used for downloads, routed through the shared delegate.
     static let downloads: URLSession = {
         let configuration = withoutCache(.default)
         configuration.httpMaximumConnectionsPerHost = maximumConnectionsPerHost
         return URLSession(configuration: configuration, delegate: router, delegateQueue: nil)
     }()
 
+    /// Download to a temporary file using the default size ceiling, reporting progress.
     public func download(
         _ request: URLRequest,
         onProgress: @escaping TransferProgress
@@ -256,6 +270,7 @@ public struct URLSessionTransport: HTTPTransporting {
         try await download(request, limitBytes: .max, onProgress: onProgress)
     }
 
+    /// Download to a temporary file, stopping once more than `limitBytes` have arrived.
     public func download(
         _ request: URLRequest,
         limitBytes: Int64,
@@ -306,6 +321,7 @@ public struct URLSessionTransport: HTTPTransporting {
             delegate: sender,
             delegateQueue: nil
         )
+
         defer { session.finishTasksAndInvalidate() }
 
         do {

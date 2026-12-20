@@ -16,8 +16,10 @@ extension CloudClient {
     /// official client prefers.
     public func root() async throws -> CloudRoot {
         let settled = rootVersion
+
         if let settled {
             if let root = try await root(at: settled) { return root }
+
             // The path that answered before answers 404 now. Kept, it would
             // turn every read from here to the end of the process into
             // `noRootYet` on the strength of one path, while the other may
@@ -25,9 +27,11 @@ extension CloudClient {
             // made again, on the path not yet asked.
             rootVersion = nil
         }
+
         for version in Self.rootReadOrder where version != settled {
             if let root = try await root(at: version) { return root }
         }
+
         // Only a 404 is caught in `root(at:)`; anything else has already left.
         // So reaching here means every path answered 404: the account has no
         // root, which is how a new one looks rather than how a broken one does.
@@ -78,12 +82,17 @@ extension CloudClient {
     /// a cache, a page or a document.
     public func blob(hash: String, name: String, verify: Bool = true) async throws -> Data {
         guard !hash.isEmpty else { throw CloudError.missingHash(name: name) }
+
         let data = try await authorizedData(for: await hosts().blob(hash: hash), name: name)
+
         guard verify else { return data }
+
         let actual = ContentHash.blob(data)
+
         guard actual == hash else {
             throw CloudError.hashMismatch(expected: hash, actual: actual)
         }
+
         return data
     }
 
@@ -116,6 +125,7 @@ extension CloudClient {
         onProgress: @escaping TransferProgress
     ) async throws -> URL {
         guard !hash.isEmpty else { throw CloudError.missingHash(name: name) }
+
         let file = try await authorizedDownload(
             for: await hosts().blob(hash: hash),
             name: name,
@@ -129,6 +139,7 @@ extension CloudClient {
         // hashing must not keep grinding through the file.
         let hashing = Task.detached { try ContentHash.blob(contentsOf: file) }
         let actual: String
+
         do {
             actual = try await withTaskCancellationHandler {
                 try await hashing.value
@@ -146,10 +157,12 @@ extension CloudClient {
             try? FileManager.default.removeItem(at: file)
             throw error
         }
+
         guard actual == hash else {
             try? FileManager.default.removeItem(at: file)
             throw CloudError.hashMismatch(expected: hash, actual: actual)
         }
+
         return file
     }
 
@@ -232,15 +245,24 @@ extension CloudClient {
     /// body on some accounts carries the hash and the generation and nothing
     /// else, and four of these have never been seen on the wire at all.
     struct RootResponse: Decodable {
+        /// The hash of the root index.
         let hash: String
+        /// The generation counter used for optimistic writes.
         let generation: Int64
+        /// The schema version the server reports.
         var schemaVersion: Int?
+        /// What the server does with immutable blobs once deleted.
         var deletedImmutableAction: String?
+        /// The number of parallel network jobs the server suggests.
         var maxNetworkJobs: Int?
+        /// Whether the server says some blobs are missing.
         var hasMissingHashes: Bool?
+        /// Which hashes the server says are missing.
         var missingHashes: [String]?
+        /// Whether the server asks the client to avoid HTTP/2.
         var disableHTTP2: Bool?
 
+        /// The advisory fields in the form the rest of the library uses.
         var advisory: RootAdvisory {
             RootAdvisory(
                 schemaVersion: schemaVersion,

@@ -3,8 +3,9 @@
 // found in the LICENSE file.
 
 import Foundation
+
 #if canImport(FoundationNetworking)
-import FoundationNetworking
+    import FoundationNetworking
 #endif
 
 /// Where every request this client sends is born.
@@ -31,6 +32,7 @@ public enum ProtocolRequest {
         return request
     }
 
+    /// Whether `url` is the token exchange endpoint, whose body must never be logged.
     static func isCredentialExchange(_ url: URL?) -> Bool {
         url?.path.contains("/token/json/") == true
     }

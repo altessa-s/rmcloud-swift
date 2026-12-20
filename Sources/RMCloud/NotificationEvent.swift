@@ -78,8 +78,8 @@ public struct NotificationEvent: Sendable {
     /// a single frame has no way to dispute.
     public init?(frame: NotificationFrame, ownDevice: String? = nil) {
         guard let root = (try? JSONSerialization.jsonObject(with: frame.data)) as? [String: Any],
-              let message = root["message"] as? [String: Any],
-              let payload = message["attributes"] as? [String: Any]
+            let message = root["message"] as? [String: Any],
+            let payload = message["attributes"] as? [String: Any]
         else { return nil }
 
         // Values are strings on the wire. One that is not gets its
@@ -112,29 +112,37 @@ public struct NotificationEvent: Sendable {
 /// read off a client, not out of a contract, and the service is free to add to
 /// it — what an unknown word means is a decision for whoever is listening, not
 /// for the parser.
+///
 /// Frozen, for the reason given on `CloudError`: this framework ships in lockstep
 /// with whatever links it, and an exhaustive `switch` in a consumer is the point.
 @frozen
 public enum NotificationKind: String, Sendable, CaseIterable {
+    /// Sync finished on another device.
     case syncComplete = "SyncComplete"
+    /// The cloud search index changed; the product does not act on it.
     case searchIndexUpdated = "SearchIndexUpdated"
+    /// A third-party storage integration changed; the product does not act on it.
     case integrationsUpdated = "IntegrationsUpdated"
+    /// A tablet passcode reset was requested; the product does not act on it.
     case passcodeReset = "PasscodeReset"
+    /// A tablet passcode reset was approved; the product does not act on it.
     case passcodeResetApproved = "PasscodeResetApproved"
+    /// A tablet passcode reset was denied; the product does not act on it.
     case passcodeResetDenied = "PasscodeResetDenied"
 }
 
-// Equality spelled out rather than synthesised.
-//
-// `@frozen` lets a consumer compare two values directly, through the witness
-// the compiler derives — and that witness is internal, so it is absent from
-// this module's symbol table when RMCloud is linked as a binary framework.
-// The reference resolves in a release build, where the comparison is inlined,
-// and fails to link in a debug one. Declaring `==` here puts the comparison
-// behind an exported symbol, which costs nothing and keeps `@frozen`: a new
-// case must still break a consumer's build rather than fall into an
-// `@unknown default`.
+/// Equality spelled out rather than synthesised.
+///
+/// `@frozen` lets a consumer compare two values directly, through the witness
+/// the compiler derives — and that witness is internal, so it is absent from
+/// this module's symbol table when RMCloud is linked as a binary framework.
+/// The reference resolves in a release build, where the comparison is inlined,
+/// and fails to link in a debug one. Declaring `==` here puts the comparison
+/// behind an exported symbol, which costs nothing and keeps `@frozen`: a new
+/// case must still break a consumer's build rather than fall into an
+/// `@unknown default`.
 extension NotificationKind {
+    /// Compare two kinds by their raw value.
     public static func == (lhs: NotificationKind, rhs: NotificationKind) -> Bool {
         lhs.rawValue == rhs.rawValue
     }
@@ -147,6 +155,7 @@ extension NotificationKind {
 /// watching the channel needs to see the socket come up and go down —
 /// visibility a connection running on its own, with neither reconnects nor a
 /// fresh token, would never carry.
+///
 /// Frozen, for the reason given on `CloudError`: this framework ships in lockstep
 /// with whatever links it, and an exhaustive `switch` in a consumer is the point.
 @frozen

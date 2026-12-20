@@ -3,10 +3,11 @@
 // found in the LICENSE file.
 
 import Foundation
-#if canImport(FoundationNetworking)
-import FoundationNetworking
-#endif
 import RedactLog
+
+#if canImport(FoundationNetworking)
+    import FoundationNetworking
+#endif
 
 /// The protocol client: the root, the indexes, the blobs — and, since the
 /// volume learned to write, the uploads and the root pointer as well.
@@ -19,10 +20,15 @@ import RedactLog
 /// protocol's own names, and the one thing the pointer says that nobody acts
 /// on.
 public actor CloudClient {
+    /// Finds the sync and auth hosts.
     let resolver: EndpointResolver
+    /// Carries every request.
     let transport: any HTTPTransporting
+    /// Supplies the user token for each request.
     let tokens: TokenProvider
+    /// Decides how many times and how long to retry.
     let policy: RetryPolicy
+    /// Waits between retries.
     let sleeper: any Sleeping
 
     /// Which root path answered the read on this account. Settled by the
@@ -33,6 +39,7 @@ public actor CloudClient {
     /// see `CloudEndpoints.rootWrite` for why the two are allowed to differ.
     var rootVersion: CloudEndpoints.RootVersion?
 
+    /// Create a client; the defaults are the production transport, the standard retry policy and the system clock.
     public init(
         resolver: EndpointResolver,
         transport: any HTTPTransporting = URLSessionTransport(),
@@ -80,8 +87,11 @@ public actor CloudClient {
     func note(_ advisory: RootAdvisory) {
         let remarks = advisory.remarks(since: lastAdvisory)
         lastAdvisory = advisory
+
         guard !remarks.isEmpty else { return }
+
         let text = remarks.joined(separator: "; ")
+
         // The ordinary state of an account is a diagnostic; the service saying
         // something this client does not implement is not.
         if advisory.isOrdinary {

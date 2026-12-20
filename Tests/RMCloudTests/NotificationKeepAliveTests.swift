@@ -3,9 +3,10 @@
 // found in the LICENSE file.
 
 import Foundation
-@testable import RMCloud
 import Synchronization
 import Testing
+
+@testable import RMCloud
 
 // The socket nobody speaks on.
 //
@@ -21,7 +22,8 @@ import Testing
 // named in milliseconds so that "every so often" is something a test can
 // outlive.
 
-/// The stream, a socket factory, and a token that is fresh until 2100.
+/// Builds a notification stream over `sockets` with a stored device token and
+/// a long-lived user token, a recording sleeper and the given ping interval.
 private func stream(
     over sockets: any WebSocketConnecting,
     every interval: Duration,
@@ -39,6 +41,8 @@ private func stream(
     )
 }
 
+/// Holds a socket open that sends no frames and expects at least two pings,
+/// which shows the keepalive repeats instead of stopping after the first.
 @Test("A silent socket is pinged while it is held open")
 func aSilentSocketIsKeptAlive() async throws {
     // No frames at all: the socket parks, which is exactly the state this
@@ -56,17 +60,17 @@ func aSilentSocketIsKeptAlive() async throws {
     #expect(socket.pingCount >= 2, "the keepalive stopped after the first ping")
 }
 
-// The other half. A ping that is not answered is the only news a reader can get
-// about a connection that has been thrown away, and news nobody acts on is
-// worth nothing: the socket has to come down so the turn ends and the reconnect
-// begins.
+/// Fails the first socket's ping and expects that socket to be closed, a
+/// second socket to be opened, and its frame to be delivered after a second
+/// "connected" signal. An unanswered ping is the only news a reader gets about
+/// a thrown-away connection, so the socket has to come down and reconnect.
 @Test("A ping that goes unanswered takes the socket down and brings a new one up")
 func anUnansweredPingReconnects() async throws {
     let frame = NotificationFrame.text(#"{"message":{"attributes":{"event":"SyncComplete"}}}"#)
     let sockets = ScriptedSockets(
         [
-            .success([]),        // parks — and its keepalive is not answered
-            .success([frame]),   // the connection that replaces it
+            .success([]),  // parks — and its keepalive is not answered
+            .success([frame]),  // the connection that replaces it
         ],
         failingPingOn: [1]
     )
@@ -83,9 +87,9 @@ func anUnansweredPingReconnects() async throws {
     #expect(seen.all.filter { $0 == "connected" }.count == 2)
 }
 
-// A stream nobody is listening to must not go on speaking to the service. The
-// keepalive is a task of its own, and a task of its own is exactly the kind
-// that outlives the thing that started it if nobody says otherwise.
+/// Stops a stream after its first ping, waits 60 ms and expects the ping
+/// count not to grow. The keepalive is a task of its own and must not outlive
+/// the stream.
 @Test("A stopped stream stops pinging")
 func aStoppedStreamStopsPinging() async throws {
     let sockets = ScriptedSockets([.success([])])
@@ -101,6 +105,8 @@ func aStoppedStreamStopsPinging() async throws {
     #expect(socket.pingCount == after, "the keepalive outlived the stream it belonged to")
 }
 
+/// Drops the last reference to a started stream and expects the stream to
+/// deallocate and its socket to be closed within a second.
 @Test("Releasing a listening stream closes its socket")
 func releasingStreamClosesSocket() async throws {
     let sockets = ScriptedSockets([.success([])])
@@ -115,15 +121,19 @@ func releasingStreamClosesSocket() async throws {
     await owner()?.stop()
 }
 
+/// Starts a stream against an `https` or `http` host and expects the socket
+/// request URL to use `wss` or `ws` with the notifications path.
 @Test("The stream hands the connector a WebSocket request", arguments: [("https", "wss"), ("http", "ws")])
 func streamUsesSocketScheme(scheme: String, expected: String) async throws {
     let host = URL.constant("\(scheme)://localhost:8080")
     let sockets = ScriptedSockets([.success([])])
     let tokens = TokenProvider(secrets: InMemorySecrets([.userToken: liveToken()]))
-    let live = NotificationStream(resolver: .pinned(to: CloudEndpoints(authHost: host, syncHost: host)),
-                                  tokens: tokens, sockets: sockets, onSignal: { _ in })
+    let live = NotificationStream(
+        resolver: .pinned(to: CloudEndpoints(authHost: host, syncHost: host)),
+        tokens: tokens, sockets: sockets, onSignal: { _ in })
     await live.start()
     await until("the socket request") { sockets.attempts == 1 }
     await live.stop()
-    #expect(sockets.urls.withLock { $0.first?.absoluteString } == "\(expected)://localhost:8080/notifications/ws/json/1")
+    #expect(
+        sockets.urls.withLock { $0.first?.absoluteString } == "\(expected)://localhost:8080/notifications/ws/json/1")
 }

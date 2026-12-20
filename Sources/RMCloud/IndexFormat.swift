@@ -2,34 +2,39 @@
 // Use of this source code is governed by an MIT-style license that can be
 // found in the LICENSE file.
 
-#if canImport(CryptoKit)
-import CryptoKit
-#else
-import Crypto
-#endif
 import Foundation
 import RedactLog
 
+#if canImport(CryptoKit)
+    import CryptoKit
+#else
+    import Crypto
+#endif
+
 /// The schema version of an index file. We read both, we write only v4.
+///
 /// Frozen, for the reason given on `CloudError`: this framework ships in lockstep
 /// with whatever links it, and an exhaustive `switch` in a consumer is the point.
 @frozen
 public enum SchemaVersion: String, Sendable, CaseIterable {
+    /// The older index format.
     case v3 = "3"
+    /// The newer index format.
     case v4 = "4"
 }
 
-// Equality spelled out rather than synthesised.
-//
-// `@frozen` lets a consumer compare two values directly, through the witness
-// the compiler derives — and that witness is internal, so it is absent from
-// this module's symbol table when RMCloud is linked as a binary framework.
-// The reference resolves in a release build, where the comparison is inlined,
-// and fails to link in a debug one. Declaring `==` here puts the comparison
-// behind an exported symbol, which costs nothing and keeps `@frozen`: a new
-// case must still break a consumer's build rather than fall into an
-// `@unknown default`.
+/// Equality spelled out rather than synthesised.
+///
+/// `@frozen` lets a consumer compare two values directly, through the witness
+/// the compiler derives — and that witness is internal, so it is absent from
+/// this module's symbol table when RMCloud is linked as a binary framework.
+/// The reference resolves in a release build, where the comparison is inlined,
+/// and fails to link in a debug one. Declaring `==` here puts the comparison
+/// behind an exported symbol, which costs nothing and keeps `@frozen`: a new
+/// case must still break a consumer's build rather than fall into an
+/// `@unknown default`.
 extension SchemaVersion {
+    /// Compare two versions by raw value.
     public static func == (lhs: SchemaVersion, rhs: SchemaVersion) -> Bool {
         lhs.rawValue == rhs.rawValue
     }
@@ -43,12 +48,18 @@ public struct IndexEntry: Sendable, Hashable {
     /// discriminator — `type` is an account property; see `isDocument`.
     public static let documentType = "80000000"
 
+    /// The hash of the blob the entry refers to.
     public let hash: String
+    /// The entry type.
     public let type: String
+    /// The ID of the document the entry belongs to.
     public let documentID: String
+    /// The number of subfiles.
     public let subfiles: Int
+    /// The size in bytes.
     public let size: Int64
 
+    /// Create an entry from its five fields.
     public init(hash: String, type: String, documentID: String, subfiles: Int, size: Int64) {
         self.hash = hash
         self.type = type
@@ -79,7 +90,9 @@ public struct IndexEntry: Sendable, Hashable {
     /// the same name. Only the root index makes that promise.
     public var fileExtension: String {
         let name = fileName
+
         guard let dot = name.lastIndex(of: ".") else { return "" }
+
         return String(name[name.index(after: dot)...])
     }
 
@@ -87,7 +100,9 @@ public struct IndexEntry: Sendable, Hashable {
     /// what `.content` names its pages by.
     public var fileBaseName: String {
         let name = fileName
+
         guard let dot = name.lastIndex(of: ".") else { return name }
+
         return String(name[..<dot])
     }
 
@@ -113,6 +128,7 @@ public struct IndexEntry: Sendable, Hashable {
         "\(documentID).docSchema"
     }
 
+    /// The entry as it appears in an index file.
     public var line: String {
         "\(hash):\(type):\(documentID):\(subfiles):\(size)"
     }
@@ -120,9 +136,12 @@ public struct IndexEntry: Sendable, Hashable {
 
 /// A parsed index file (`.docSchema`).
 public struct DocumentIndex: Sendable, Hashable {
+    /// The format of the index.
     public let schema: SchemaVersion
+    /// The entries in file order.
     public let entries: [IndexEntry]
 
+    /// Create an index from a format and its entries.
     public init(schema: SchemaVersion, entries: [IndexEntry]) {
         self.schema = schema
         self.entries = entries
@@ -134,6 +153,7 @@ public struct DocumentIndex: Sendable, Hashable {
     }
 }
 
+/// Parser for index files.
 public enum IndexParser {
     /// Parsing an index file.
     ///
@@ -154,6 +174,7 @@ public enum IndexParser {
         guard let header = lines.next(), !header.isEmpty else {
             throw CloudError.malformedIndex(line: "", reason: "empty index")
         }
+
         guard let schema = SchemaVersion(rawValue: header) else {
             throw CloudError.unsupportedSchema(header)
         }
@@ -168,16 +189,19 @@ public enum IndexParser {
             // writer re-serialises the very list it parsed and puts it back,
             // so a record eaten here would disappear from the cloud.
             let line = lines.next() ?? ""
+
             guard let count = countedRecords(in: line) else {
                 throw CloudError.malformedIndex(
                     line: line,
                     reason: "expected a v4 count line of the form 0:<owner>:<count>:<size>"
                 )
             }
+
             declared = count
         }
 
         var entries: [IndexEntry] = []
+
         while let line = lines.next() {
             if !line.isEmpty { entries.append(try parseEntry(line)) }
         }
@@ -204,10 +228,11 @@ public enum IndexParser {
     /// both without being told which.
     private static func countedRecords(in line: String) -> Int? {
         let fields = line.split(separator: ":", omittingEmptySubsequences: false)
+
         guard fields.count == 4,
-              fields[0] == IndexEntry.fileType,
-              let count = Int(fields[2]), count >= 0,
-              Int64(fields[3]).map({ $0 >= 0 }) == true
+            fields[0] == IndexEntry.fileType,
+            let count = Int(fields[2]), count >= 0,
+            Int64(fields[3]).map({ $0 >= 0 }) == true
         else { return nil }
         return count
     }
@@ -227,15 +252,19 @@ public enum IndexParser {
     /// saturates instead of trapping.
     public static func parseEntry(_ line: String) throws -> IndexEntry {
         let fields = line.split(separator: ":", omittingEmptySubsequences: false)
+
         guard fields.count == 5 else {
             throw CloudError.malformedIndex(line: line, reason: "expected 5 fields, got \(fields.count)")
         }
+
         guard let subfiles = Int(fields[3]) else {
             throw CloudError.malformedIndex(line: line, reason: "subfiles field is not a number")
         }
+
         guard let size = Int64(fields[4]) else {
             throw CloudError.malformedIndex(line: line, reason: "size field is not a number")
         }
+
         return IndexEntry(
             hash: String(fields[0]),
             type: String(fields[1]),
@@ -293,10 +322,12 @@ public enum IndexParser {
         // Preserve odd record sizes on the wire. Only byte counts contribute to the v4 total.
         let totalSize = ordered.totalBytes { max(0, $0.size) }
         var text = "\(SchemaVersion.v4.rawValue)\n0:\(owner):\(ordered.count):\(totalSize)\n"
+
         for entry in ordered {
             text += entry.line
             text += "\n"
         }
+
         return text
     }
 }
@@ -316,6 +347,7 @@ public enum ContentHash {
         try blob(contentsOf: file, observing: { _ in })
     }
 
+    /// Hash the file in chunks, passing each chunk to `consume`, and return the hex digest.
     static func blob(contentsOf file: URL, observing consume: (Data) -> Void) throws -> String {
         var hasher = SHA256()
         try FileChunks.forEach(in: file, ofSize: chunkSize) { chunk in
@@ -332,34 +364,44 @@ public enum ContentHash {
     /// `documentID` and decoded from hex into bytes.
     public static func node(of entries: [IndexEntry]) throws -> String {
         var hasher = SHA256()
+
         for entry in entries.sorted(by: { $0.documentID < $1.documentID }) {
             guard let bytes = Data(hexEncoded: entry.hash) else {
                 throw CloudError.malformedIndex(line: entry.line, reason: "hash is not hex")
             }
+
             hasher.update(data: bytes)
         }
+
         return hasher.finalize().hexString
     }
 }
 
-public extension Data {
-    init?(hexEncoded string: String) {
+/// Hexadecimal decoding.
+extension Data {
+    /// Decode a hex string, returning `nil` when it has an odd length or a non-hex character.
+    public init?(hexEncoded string: String) {
         let digits = string.utf8
+
         guard digits.count.isMultiple(of: 2) else { return nil }
+
         self.init(capacity: digits.count / 2)
 
         var pairs = digits.makeIterator()
+
         while let high = pairs.next(), let low = pairs.next() {
             guard let upper = Self.hexDigit(high), let lower = Self.hexDigit(low) else { return nil }
+
             append(upper << 4 | lower)
         }
     }
 
+    /// The value of one hex digit, `nil` for any other byte.
     private static func hexDigit(_ byte: UInt8) -> UInt8? {
         switch byte {
-        case 48...57: byte - 48       // 0...9
+        case 48...57: byte - 48  // 0...9
         case 65...70: byte - 65 + 10  // A...F
-        case 97...102: byte - 97 + 10 // a...f
+        case 97...102: byte - 97 + 10  // a...f
         default: nil
         }
     }
@@ -371,17 +413,20 @@ public extension Data {
 ///
 /// File-private, and a copy, for the reason given beside `URL.constant` in
 /// `CloudEndpoints.swift`.
-private extension Sequence where Element == UInt8 {
-    var hexString: String {
+extension Sequence where Element == UInt8 {
+    /// The lower-case hex form of the bytes.
+    fileprivate var hexString: String {
         // A table and two shifts per byte, not `String(format:)`: the formatter
         // is fine for a digest of thirty-two bytes and is minutes for a
         // megabyte, and the same spelling serves both.
         let digits: [Character] = Array("0123456789abcdef")
         var out = ""
+
         for byte in self {
             out.append(digits[Int(byte >> 4)])
             out.append(digits[Int(byte & 0x0F)])
         }
+
         return out
     }
 }
@@ -399,8 +444,9 @@ private extension Sequence where Element == UInt8 {
 ///
 /// File-private, and a copy, for the reason given beside `URL.constant` in
 /// `CloudEndpoints.swift`.
-private extension Sequence {
-    func totalBytes(of size: (Element) throws -> Int64) rethrows -> Int64 {
+extension Sequence {
+    /// The sum of `size` over the elements, saturating at `Int64.max` on overflow.
+    fileprivate func totalBytes(of size: (Element) throws -> Int64) rethrows -> Int64 {
         try reduce(Int64(0)) { total, element in
             let (sum, overflowed) = total.addingReportingOverflow(try size(element))
             return overflowed ? .max : sum

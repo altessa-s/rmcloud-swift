@@ -3,10 +3,11 @@
 // found in the LICENSE file.
 
 import Foundation
-#if canImport(FoundationNetworking)
-import FoundationNetworking
-#endif
 import Synchronization
+
+#if canImport(FoundationNetworking)
+    import FoundationNetworking
+#endif
 
 /// The upload sender: progress reports while the body goes out.
 ///
@@ -15,6 +16,7 @@ import Synchronization
 /// a `Mutex` so `Sendable` is honest here rather than asserted.
 final class UploadSender: NSObject, URLSessionTaskDelegate, Sendable {
 
+    /// Pass each redirect through `followRedirect`, which decides whether the request may follow it.
     func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
@@ -24,16 +26,21 @@ final class UploadSender: NSObject, URLSessionTaskDelegate, Sendable {
     ) {
         completionHandler(followRedirect(response, to: request, on: task))
     }
+    /// The continuation that delivers the response of the upload.
     private typealias Outcome = CheckedContinuation<(Data, HTTPURLResponse), any Error>
 
+    /// Receives upload progress.
     private let onProgress: TransferProgress
+    /// The continuation of the upload in flight, taken when it finishes.
     private let waiting = Mutex<Outcome?>(nil)
 
+    /// Create a sender that reports progress to `onProgress`.
     init(onProgress: @escaping TransferProgress) {
         self.onProgress = onProgress
         super.init()
     }
 
+    /// Upload `file` as the body of `request` on `session` and return the reply.
     func run(
         _ request: URLRequest,
         fromFile file: URL,
@@ -42,6 +49,7 @@ final class UploadSender: NSObject, URLSessionTaskDelegate, Sendable {
         // The completion handler carries the response; the delegate carries
         // the progress. Both are needed, and they do not conflict.
         let task = session.uploadTask(with: request, fromFile: file) { [self] data, response, error in
+
             if let error {
                 finish(.failure(error))
             } else if let http = response as? HTTPURLResponse {
@@ -63,12 +71,15 @@ final class UploadSender: NSObject, URLSessionTaskDelegate, Sendable {
     /// Wake the waiter exactly once.
     private func finish(_ result: Result<(Data, HTTPURLResponse), any Error>) {
         let continuation = waiting.withLock { held -> Outcome? in
+
             defer { held = nil }
+
             return held
         }
         continuation?.resume(with: result)
     }
 
+    /// Report how many bytes have been sent.
     func urlSession(
         _ session: URLSession,
         task: URLSessionTask,

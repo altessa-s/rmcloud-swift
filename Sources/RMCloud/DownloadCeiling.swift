@@ -12,6 +12,7 @@ import Synchronization
 /// of: what it does with a length nobody declared, and which of the two
 /// numbers it believes.
 struct DownloadCeiling: Sendable {
+    /// The most bytes this download may write before it is stopped.
     let limitBytes: Int64
 
     /// Why this download must stop, or `nil` to let it carry on.
@@ -25,7 +26,9 @@ struct DownloadCeiling: Sendable {
     /// length arrives negative and says nothing either way.
     func refusal(written: Int64, expected: Int64) -> CloudError? {
         let over = max(written, expected)
+
         guard over > limitBytes else { return nil }
+
         return .oversizedResponse(bytes: Int(clamping: over), limit: Int(clamping: limitBytes))
     }
 }

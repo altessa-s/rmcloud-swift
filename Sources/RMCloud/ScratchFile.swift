@@ -25,6 +25,7 @@ enum ScratchFile {
         FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     }
 
+    /// Write `data` to a fresh temporary file and return its URL.
     static func write(_ data: Data) throws -> URL {
         let url = location()
         try data.write(to: url, options: .atomic)
@@ -37,12 +38,14 @@ enum ScratchFile {
     static func claim(_ file: URL) throws -> URL {
         let url = location()
         let manager = FileManager.default
+
         do {
             try manager.moveItem(at: file, to: url)
         } catch {
             try manager.copyItem(at: file, to: url)
             try? manager.removeItem(at: file)
         }
+
         return url
     }
 }

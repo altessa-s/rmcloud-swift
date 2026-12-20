@@ -3,21 +3,25 @@
 // found in the LICENSE file.
 
 import Foundation
-#if canImport(FoundationNetworking)
-import FoundationNetworking
-#endif
-@testable import RMCloud
 import Testing
 
-/// What the transport must never do with an answered request: keep it.
-///
-/// Traffic is not what these ask about, and cannot be — a test has no server,
-/// and the leak was never in one request but in the configuration every one of
-/// them ran under. So the configuration is what is asked. On a live account:
-/// 20 MB and 686 answered requests in the
-/// extension's container, fifteen days old, holding the root index, every
-/// document index and the reply that carries the user token.
+@testable import RMCloud
 
+#if canImport(FoundationNetworking)
+    import FoundationNetworking
+#endif
+
+// What the transport must never do with an answered request: keep it.
+//
+// Traffic is not what these ask about, and cannot be — a test has no server,
+// and the leak was never in one request but in the configuration every one of
+// them ran under. So the configuration is what is asked. On a live account:
+// 20 MB and 686 answered requests in the extension's container, fifteen days
+// old, holding the root index, every document index and the reply that carries
+// the user token.
+
+/// Builds a transport with no configuration and expects its session to have
+/// no URL cache and to ignore locally cached data.
 @Test("A transport nobody configured writes no answers to a cache")
 func defaultTransportSessionKeepsNothing() {
     let configuration = URLSessionTransport().session.configuration
@@ -28,6 +32,8 @@ func defaultTransportSessionKeepsNothing() {
     #expect(configuration.requestCachePolicy == .reloadIgnoringLocalCacheData)
 }
 
+/// Expects the shared download session to have no URL cache and to ignore
+/// locally cached data.
 @Test("The session every download shares keeps nothing either")
 func downloadSessionKeepsNothing() {
     let configuration = URLSessionTransport.downloads.configuration
@@ -40,35 +46,37 @@ func downloadSessionKeepsNothing() {
     #expect(configuration.requestCachePolicy == .reloadIgnoringLocalCacheData)
 }
 
-// The pool is the other half of what sharing that session bought, and the only
-// half a configuration can be asked about. A session per download made this
-// number describe a limit of one against one; Finder materialises a whole
-// selection at once, so that was as many connections to the host as the user
-// had selected documents. Nothing else in the file names it.
+/// Expects the shared download session and the transport constant to both
+/// cap connections per host at 6. A session per download made this a limit of
+/// one against one, and Finder materialises a whole selection at once.
 @Test("Every download together holds a bounded number of connections")
 func downloadSessionBoundsItsConnections() {
     #expect(URLSessionTransport.downloads.configuration.httpMaximumConnectionsPerHost == 6)
     #expect(URLSessionTransport.maximumConnectionsPerHost == 6)
 }
 
-// The upgrade is an HTTP request, and `URLSession` follows a redirect on it as
-// silently as on any other. On `.shared` no delegate watches the hop, so a
-// signed storage URL off the origin would be answered with the Bearer token —
-// the one path in the package `followRedirect` did not reach.
 #if canImport(Darwin)
-// Only the Apple backend performs the WebSocket upgrade through a URLSession.
-@Test("The websocket handshake runs on the small requests' session, not on .shared")
-func webSocketSessionIsTheRequestsSession() {
-    let session = URLSessionWebSocket().session
+    /// Expects the WebSocket handshake to run on the small-requests session,
+    /// which has no cache and a redirect-watching delegate, and not on
+    /// `URLSession.shared`. The upgrade is an HTTP request, and on `.shared` a
+    /// redirect to a signed storage URL would receive the Bearer token. Only
+    /// the Apple backend performs the upgrade through a URLSession.
+    @Test("The websocket handshake runs on the small requests' session, not on .shared")
+    func webSocketSessionIsTheRequestsSession() {
+        let session = URLSessionWebSocket().session
 
-    #expect(session === URLSessionTransport.requests)
-    #expect(session !== URLSession.shared)
-    #expect(session.configuration.urlCache == nil)
-    #expect(session.delegate is RedirectWatcher)
-}
+        #expect(session === URLSessionTransport.requests)
+        #expect(session !== URLSession.shared)
+        #expect(session.configuration.urlCache == nil)
+        #expect(session.delegate is RedirectWatcher)
+    }
 
 #endif
 
+/// Strips the cache from the configuration of `URLSession.shared`, which
+/// carries `URLCache.shared`, and expects no cache and ignored local data. An
+/// upload builds its session from the transport's configuration, and a
+/// transport can be built over a session from outside.
 @Test("An upload keeps no cache it was handed")
 func uploadConfigurationDropsAnInheritedCache() {
     // An upload builds its session from the transport's configuration, and a

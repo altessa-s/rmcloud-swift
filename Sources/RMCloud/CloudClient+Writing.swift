@@ -3,8 +3,9 @@
 // found in the LICENSE file.
 
 import Foundation
+
 #if canImport(FoundationNetworking)
-import FoundationNetworking
+    import FoundationNetworking
 #endif
 
 /// Writing: blobs up, and the one request that makes them the library.
@@ -184,6 +185,7 @@ extension CloudClient {
         // list from the account's own root index, and a fresh account has no
         // entries to take three of.
         guard !hashes.isEmpty else { throw CloudError.nothingToAsk(call: Self.checkFilesCall) }
+
         let url = await hosts().syncHost.appending(path: "sync/v3/check-files")
         let body = try JSONEncoder().encode(["files": hashes])
         return try await withReauth { token in
@@ -194,10 +196,12 @@ extension CloudClient {
             let transport = transport
             return try await attempt(url) {
                 let (data, response) = try await transport.send(request)
+
                 // The one status not reported but acted on: a token that aged
                 // out is not an answer about hashes, and `withReauth` mends it
                 // with a new one rather than with a printed 401.
                 if response.statusCode == 401 { throw CloudError.unauthorized }
+
                 return (response.statusCode, String(decoding: data, as: UTF8.self))
             }
         }
@@ -241,6 +245,7 @@ extension CloudClient {
         // refused with 429 while the root was being polled from another
         // process left the command simply failing in the user's hands.
         var attempt = 1
+
         while true {
             do {
                 return try await putRootOnce(
@@ -275,9 +280,11 @@ extension CloudClient {
             )
 
             let (data, response) = try await transport.send(request)
+
             if Self.conflictStatuses.contains(response.statusCode) {
                 throw CloudError.rootConflict(status: response.statusCode)
             }
+
             try Self.checkWrite(response, body: data, name: Self.rootHashName, transport: transport)
             return try JSONDecoder().decode(RootResponse.self, from: data).generation
         }
@@ -320,8 +327,11 @@ extension CloudClient {
     /// not care, but a diff against the reference implementation should stay
     /// readable.
     private struct RootUpdate: Encodable {
+        /// Whether other devices are told about the change.
         let broadcast: Bool
+        /// The generation the update is based on.
         let generation: Int64
+        /// The hash of the new root index.
         let hash: String
     }
 }

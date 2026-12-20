@@ -39,8 +39,9 @@ struct DiscoveryEndpoints: Sendable, Equatable {
     /// captive portal's 200 looks like from here.
     static func parse(_ data: Data) -> DiscoveryEndpoints? {
         guard let object = try? JSONSerialization.jsonObject(with: data),
-              let fields = object as? [String: String]
+            let fields = object as? [String: String]
         else { return nil }
+
         return DiscoveryEndpoints(
             notifications: fields["notifications"].flatMap(CloudEndpoints.trustedHost(named:)),
             webapp: fields["webapp"].flatMap(CloudEndpoints.trustedHost(named:))
@@ -65,9 +66,11 @@ struct DiscoveryEndpoints: Sendable, Equatable {
     ) async -> DiscoveryEndpoints? {
         var request = ProtocolRequest.to(endpoints.discovery)
         request.timeoutInterval = timeout
+
         guard let (data, response) = try? await transport.send(request),
-              response.statusCode == 200
+            response.statusCode == 200
         else { return nil }
+
         return parse(data)
     }
 
@@ -87,8 +90,11 @@ struct DiscoveryEndpoints: Sendable, Equatable {
     /// we are already talking to.
     func notificationsHost(region: String?, sync: URL) -> URL? {
         guard let notifications, let host = notifications.host() else { return nil }
+
         if host == sync.host() { return notifications }
+
         guard let region, host.hasPrefix("\(region.lowercased()).") else { return nil }
+
         return notifications
     }
 }

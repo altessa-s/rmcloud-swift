@@ -36,6 +36,7 @@ public struct CloudPlan: Sendable, Equatable {
     /// may be read at all.
     public let syncScope: String?
 
+    /// Create a plan from the raw level and sync scope strings.
     public init(level: String?, syncScope: String?) {
         self.level = level
         self.syncScope = syncScope

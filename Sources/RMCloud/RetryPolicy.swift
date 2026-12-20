@@ -7,12 +7,16 @@ import Foundation
 /// The wait between attempts. A separate type so that tests do not really
 /// sleep.
 public protocol Sleeping: Sendable {
+    /// Pause for `duration`, throwing if the task is cancelled meanwhile.
     func sleep(for duration: Duration) async throws
 }
 
+/// A sleeper that uses the system clock.
 public struct SystemSleeper: Sleeping {
+    /// Create a sleeper.
     public init() {}
 
+    /// Sleep for `duration` with `Task.sleep`.
     public func sleep(for duration: Duration) async throws {
         try await Task.sleep(for: duration)
     }
@@ -35,6 +39,7 @@ public struct RetryPolicy: Sendable {
     /// come back in a synchronized burst.
     public var jitter: Double
 
+    /// Create a policy; the defaults are the ones the client ships with.
     public init(
         maxAttempts: Int = 3,
         baseDelay: Duration = .milliseconds(300),
@@ -49,6 +54,7 @@ public struct RetryPolicy: Sendable {
         self.jitter = jitter
     }
 
+    /// The policy the client uses unless told otherwise.
     public static let `default` = RetryPolicy()
 
     /// We repeat only what may go through on a second try: the network, 5xx
@@ -78,10 +84,10 @@ public struct RetryPolicy: Sendable {
         // `nothingToAsk` is ours as well, and the plainest of them: a request
         // that was never sent has nothing to send again.
         case .notOnThisPlan, .nothingToAsk,
-             .notRegistered, .invalidOneTimeCode, .unauthorized,
-             .unsupportedSchema, .malformedIndex, .malformedResponse, .hashMismatch,
-             .rootConflict, .missingHash, .noRootYet, .accountWithoutTablet,
-             .oversizedResponse:
+            .notRegistered, .invalidOneTimeCode, .unauthorized,
+            .unsupportedSchema, .malformedIndex, .malformedResponse, .hashMismatch,
+            .rootConflict, .missingHash, .noRootYet, .accountWithoutTablet,
+            .oversizedResponse:
             false
         }
     }
@@ -103,20 +109,25 @@ public struct RetryPolicy: Sendable {
         }
 
         if let retryAfter, retryAfter > 0 { return capped(retryAfter) }
+
         let exponent = max(2, attempt) - 2
         let seconds = max(0, baseDelay.seconds) * pow(max(0, multiplier), Double(exponent))
+
         guard seconds.isFinite else { return maxDelay }
 
         let spread = seconds * max(0, jitter)
+
         // Double.random also needs the distance between its bounds to be finite.
         guard (spread * 2).isFinite else { return maxDelay }
+
         return capped(max(0, seconds + random(-spread...spread)))
     }
 }
 
-public extension Duration {
+/// Conversion helpers for delay arithmetic.
+extension Duration {
     /// Seconds as a number — for delay arithmetic and comparisons in tests.
-    var seconds: Double {
+    public var seconds: Double {
         Double(components.seconds) + Double(components.attoseconds) / 1e18
     }
 }
@@ -132,13 +143,16 @@ public func withRetry<T>(
     operation: () async throws -> T
 ) async throws -> T {
     var attempt = 1
+
     while true {
         do {
             return try await operation()
         } catch let error as CloudError {
             guard attempt < policy.maxAttempts, policy.shouldRetry(error) else { throw error }
+
             var retryAfter: TimeInterval?
             if case .rateLimited(let interval) = error { retryAfter = interval }
+
             attempt += 1
             try await sleeper.sleep(for: policy.delay(beforeAttempt: attempt, retryAfter: retryAfter))
         }

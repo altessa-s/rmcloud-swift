@@ -36,15 +36,19 @@ func until(
 ) async {
     let deadline = ContinuousClock.now.advanced(by: .seconds(seconds))
     var turns = 0
+
     while ContinuousClock.now < deadline {
         if await condition() { return }
+
         turns += 1
+
         if turns > 100 {
             try? await Task.sleep(for: .milliseconds(1))
         } else {
             await Task.yield()
         }
     }
+
     Issue.record("timed out waiting for \(what)")
 }
 
@@ -65,24 +69,33 @@ func until(
 /// ones the test then cancels, and a gate that let them out on cancellation
 /// would release them before the thing under test could happen.
 actor Gate {
+    /// Whether the gate is open.
     private var isOpen = false
+    /// How many tasks have arrived at the gate.
     private var arrivals = 0
+    /// The tasks waiting for the gate to open.
     private var waitingToPass: [CheckedContinuation<Void, Never>] = []
+    /// The tasks waiting to learn that somebody arrived.
     private var waitingForArrival: [CheckedContinuation<Void, Never>] = []
 
     /// Called from the code under test: stop here until the gate opens, and let
     /// the test know something is standing at it.
     func stopHere() async {
         arrivals += 1
+
         for watcher in waitingForArrival { watcher.resume() }
+
         waitingForArrival = []
+
         guard !isOpen else { return }
+
         await withCheckedContinuation { waitingToPass.append($0) }
     }
 
     /// Called from the test: return once somebody is standing at the gate.
     func waitForArrival() async {
         guard arrivals == 0 else { return }
+
         await withCheckedContinuation { waitingForArrival.append($0) }
     }
 
@@ -90,7 +103,9 @@ actor Gate {
     /// arriving later.
     func open() {
         isOpen = true
+
         for waiter in waitingToPass { waiter.resume() }
+
         waitingToPass = []
     }
 }

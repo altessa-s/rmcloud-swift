@@ -19,6 +19,7 @@ public struct CloudRoot: Sendable, Equatable {
     /// it is still current — that is the whole of the protocol's locking.
     public let generation: Int64
 
+    /// Create a root from its hash and generation.
     public init(hash: String, generation: Int64) {
         self.hash = hash
         self.generation = generation

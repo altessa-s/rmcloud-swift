@@ -6,6 +6,7 @@ import Foundation
 
 /// The adapter cannot enforce a byte limit while receiving a file.
 public struct BoundedDownloadUnavailable: Error, Sendable {
+    /// Create the error.
     public init() {}
 }
 
@@ -15,8 +16,10 @@ public struct BoundedDownloadUnavailable: Error, Sendable {
 /// ways of fetching a blob, with no root, no index and no way to write. A
 /// drawing path that cannot name `putRoot` cannot call it by accident.
 public protocol BlobFetching: Sendable {
+    /// Fetch a blob by hash, optionally checking its checksum.
     func blob(hash: String, name: String, verify: Bool) async throws -> Data
 
+    /// Download a blob to a temporary file, reporting progress.
     func blobFile(
         hash: String,
         name: String,
@@ -41,14 +44,19 @@ public protocol BlobFetching: Sendable {
 /// Tests and the composition root pass this port so the packages above do
 /// not have to name that actor.
 public protocol CloudServing: BlobFetching {
+    /// Read the current root pointer.
     func root() async throws -> CloudRoot
 
+    /// Read and decode the index stored under `hash`.
     func index(hash: String, name: String) async throws -> DocumentIndex
 
+    /// Read the root pointer and the index it points to.
     func rootIndex() async throws -> (root: CloudRoot, index: DocumentIndex)
 
+    /// Store `data` and return its hash.
     func upload(_ data: Data, name: String, contentType: String?) async throws -> String
 
+    /// Store the file at `file` and return its hash, reporting progress.
     func upload(
         contentsOf file: URL,
         name: String,
@@ -61,18 +69,21 @@ public protocol CloudServing: BlobFetching {
     func putRoot(hash: String, generation: Int64, broadcast: Bool) async throws -> Int64
 }
 
-public extension BlobFetching {
-    func blob(hash: String, name: String) async throws -> Data {
+/// Conveniences over the full blob calls.
+extension BlobFetching {
+    /// Fetch a blob and verify its checksum.
+    public func blob(hash: String, name: String) async throws -> Data {
         try await blob(hash: hash, name: name, verify: true)
     }
 
-    func blobFile(hash: String, name: String) async throws -> URL {
+    /// Download a blob to a temporary file without progress reports.
+    public func blobFile(hash: String, name: String) async throws -> URL {
         try await blobFile(hash: hash, name: name, onProgress: { _, _ in })
     }
 
     /// Adapters that can enforce the declared size implement this operation.
     /// Other adapters refuse before starting the transfer.
-    func blobFile(
+    public func blobFile(
         hash: String,
         name: String,
         expecting size: Int64,
@@ -82,19 +93,24 @@ public extension BlobFetching {
     }
 }
 
-public extension CloudServing {
-    func upload(_ data: Data, name: String) async throws -> String {
+/// Conveniences over the full upload and root calls.
+extension CloudServing {
+    /// Store `data` without a content type.
+    public func upload(_ data: Data, name: String) async throws -> String {
         try await upload(data, name: name, contentType: nil)
     }
 
-    func upload(contentsOf file: URL, name: String) async throws -> String {
+    /// Store a file without progress reports.
+    public func upload(contentsOf file: URL, name: String) async throws -> String {
         try await upload(contentsOf: file, name: name, onProgress: { _, _ in })
     }
 
+    /// Move the root to `hash` and tell other devices.
     @discardableResult
-    func putRoot(hash: String, generation: Int64) async throws -> Int64 {
+    public func putRoot(hash: String, generation: Int64) async throws -> Int64 {
         try await putRoot(hash: hash, generation: generation, broadcast: true)
     }
 }
 
+/// The client is the production implementation of the protocol.
 extension CloudClient: CloudServing {}

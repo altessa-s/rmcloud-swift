@@ -15,11 +15,12 @@
 // knows of no application, no file system and no window.
 import PackageDescription
 
+/// The package manifest.
 let package = Package(
     name: "RMCloud",
     platforms: [.macOS(.v15), .iOS(.v18)],
     products: [
-        .library(name: "RMCloud", targets: ["RMCloud"]),
+        .library(name: "RMCloud", targets: ["RMCloud"])
     ],
     // Pinned to a release tag, exactly: a logger is linked into every package
     // of a host, and two of them built against different versions is how a

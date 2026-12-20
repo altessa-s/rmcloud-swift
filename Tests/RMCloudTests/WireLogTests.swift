@@ -3,19 +3,22 @@
 // found in the LICENSE file.
 
 import Foundation
-#if canImport(FoundationNetworking)
-import FoundationNetworking
-#endif
-@testable import RMCloud
 import RedactLog
 import Testing
+
+@testable import RMCloud
+
+#if canImport(FoundationNetworking)
+    import FoundationNetworking
+#endif
 
 /// The lines as a person would see them. A message is built with tags and
 /// rendered by whatever masker the process installed; a test renders it with
 /// the shipped one and reads the result, which is the same thing the log
 /// holds.
-private extension [LogMessage] {
-    func rendered() -> [String] { map { $0.rendered(with: DigestMasker()) } }
+extension [LogMessage] {
+    /// Renders every message with the shipped masker.
+    fileprivate func rendered() -> [String] { map { $0.rendered(with: DigestMasker()) } }
 }
 
 // A debug log is the one place where a mistake is not a wrong answer but a
@@ -23,18 +26,24 @@ private extension [LogMessage] {
 // past caring about anything else. So what it may print is held here, and the
 // lines are built by pure functions precisely so that they can be.
 
-@Test("The switch is off unless it is turned on, and reads what a person types", arguments: [
-    (nil, WireLog.Level.off), ("", .off), ("no", .off), ("verbose", .off),
-    ("headers", .headers), ("1", .headers), ("on", .headers), ("HEADERS", .headers),
-    ("bodies", .bodies), ("full", .bodies), ("2", .bodies), ("Body", .bodies),
-])
+/// Parses the wire-log environment value and expects off for nil, empty and
+/// unknown text, headers level for `headers`, `1` and `on`, and bodies level
+/// for `bodies`, `full`, `2` and `Body`, ignoring case.
+@Test(
+    "The switch is off unless it is turned on, and reads what a person types",
+    arguments: [
+        (nil, WireLog.Level.off), ("", .off), ("no", .off), ("verbose", .off),
+        ("headers", .headers), ("1", .headers), ("on", .headers), ("HEADERS", .headers),
+        ("bodies", .bodies), ("full", .bodies), ("2", .bodies), ("Body", .bodies),
+    ])
 func theLevelIsReadFromTheEnvironment(value: String?, expected: WireLog.Level) {
     #expect(WireLog.Level(named: value) == expected)
 }
 
-// The token is the whole point of the masking, and `Authorization` is only the
-// name we happen to expect: the field belongs to the server, and a header it
-// decides to call `x-auth-token` carries the same thing.
+/// Prints credential-bearing headers under several names and expects the token
+/// never to appear while the Bearer scheme does, and a TTL hint header to print
+/// as is. `Authorization` is only the name we expect, since the server may call
+/// a field `x-auth-token` and carry the same thing.
 @Test("A credential never reaches the log in the clear")
 func credentialsAreMasked() {
     let masker = DigestMasker()
@@ -49,6 +58,7 @@ func credentialsAreMasked() {
         #expect(!line.contains(token))
         #expect(!line.contains("eyJleHAiOjF9"))
     }
+
     // The scheme survives — telling a Bearer from a Basic in a log is worth
     // having, and it is not the secret.
     #expect(printed("Authorization", "Bearer \(token)").contains("Bearer <len:"))
@@ -62,8 +72,11 @@ func credentialsAreMasked() {
     #expect(printed("rm-token-ttl-hint", "4653").hasSuffix("4653"))
 }
 
-// The registration answer IS the device token and the renewal answer IS
-// the user token: for those paths no masking can save a printed body.
+/// Describes a response to the user-token exchange at bodies level and
+/// expects the token body absent and a "credential exchange" note instead,
+/// while an ordinary response body still prints. The registration answer is
+/// the device token and the renewal answer is the user token, so no masking
+/// can save a printed body there.
 @Test("The auth exchange's body is never printed, even at bodies")
 func credentialExchangeBodiesStayOut() {
     let masker = DigestMasker()
@@ -86,8 +99,10 @@ func credentialExchangeBodiesStayOut() {
     #expect(ordinary.contains("hash"))
 }
 
-// A signed storage URL carries its signature in the query, and the request
-// line is the first thing written for every request there is.
+/// Prints a signed storage URL and expects the signature gone and a count of
+/// query items shown, while a plain URL prints unchanged. The request line is
+/// written for every request and a signed URL carries its signature in the
+/// query.
 @Test("A URL is printed without its query")
 func queriesAreNotPrinted() {
     let signed = URL(string: "https://storage.googleapis.com/blob?X-Goog-Signature=abcdef&Expires=1")!
@@ -99,6 +114,9 @@ func queriesAreNotPrinted() {
     #expect(WireLog.safe(URL(string: "https://host/sync/v3/files/abc")!) == "https://host/sync/v3/files/abc")
 }
 
+/// Asks for a printable body of JSON text at bodies and headers levels and
+/// with JSON, plain text, XML, PDF, octet-stream and no content type. Expects
+/// text only at bodies level and only for text types.
 @Test("Bodies are printed only when asked for, and only when they are readable")
 func bodiesFollowTheLevelAndTheType() {
     let json = Data(#"{"hash":"abc"}"#.utf8)
@@ -113,9 +131,9 @@ func bodiesFollowTheLevelAndTheType() {
     #expect(WireLog.bodyText(json, contentType: nil, level: .bodies) == nil)
 }
 
-// The ceiling is not politeness: a page of ink answers as `application/json`
-// nowhere, but an index of ten thousand documents is text, and a log is no
-// place for a megabyte of it.
+/// Prints a plain-text body twice the body limit and expects a shorter text
+/// that states the full byte count. An index of ten thousand documents is text,
+/// and a log is no place for a megabyte of it.
 @Test("A long body is cut, and says that it was")
 func longBodiesAreCut() throws {
     let long = Data(String(repeating: "a", count: WireLog.bodyLimit * 2).utf8)
@@ -124,6 +142,9 @@ func longBodiesAreCut() throws {
     #expect(printed.contains("\(long.count) bytes in all"))
 }
 
+/// Describes a GET with Authorization and `rm-filename` headers at headers
+/// level and expects the request line first, the filename header present, the
+/// token absent, and no lines at all when logging is off.
 @Test("A request is written as its line, its headers and nothing else")
 func aRequestIsDescribed() throws {
     var request = URLRequest(url: URL(string: "https://eu.tectonic.remarkable.com/sync/v4/root")!)
@@ -141,17 +162,21 @@ func aRequestIsDescribed() throws {
     #expect(WireLog.describe(request, level: .off).isEmpty)
 }
 
+/// Describes a 400 response at bodies level and expects the status line, the
+/// TTL header and the body message. At headers level it expects only the body
+/// size.
 @Test("A response is written with its status, its headers and its body")
 func aResponseIsDescribed() throws {
     let url = URL(string: "https://host/sync/v3/check-files")!
     var request = URLRequest(url: url)
     request.httpMethod = "POST"
-    let response = try #require(HTTPURLResponse(
-        url: url,
-        statusCode: 400,
-        httpVersion: "HTTP/1.1",
-        headerFields: ["content-type": "application/json", "rm-token-ttl-hint": "4653"]
-    ))
+    let response = try #require(
+        HTTPURLResponse(
+            url: url,
+            statusCode: 400,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["content-type": "application/json", "rm-token-ttl-hint": "4653"]
+        ))
     let body = Data(#"{"message":"invalid root schema"}"#.utf8)
 
     let lines = WireLog.describe(response, body: body, for: request, level: .bodies).rendered()
@@ -166,11 +191,17 @@ func aResponseIsDescribed() throws {
     #expect(!quiet.contains { $0.contains("invalid root schema") })
 }
 
+/// Prints cookie, token and location headers, a URL with userinfo, query and
+/// fragment, and a URLError that carries that URL, and expects no private text
+/// in any line while the error code stays visible.
 @Test("Cookie values and signed locations stay private throughout the wire log")
 func privateHeaderAndURLComponents() {
     let url = URL.constant("https://user:privatepass@example.org/p?sig=privatequery#privatefragment")
-    for (header, value) in [("Cookie", "session=privatecookie; preference=a"), ("X-Token", "privatetoken extra"),
-                            ("Location", url.absoluteString), ("Content-Location", url.absoluteString)] {
+
+    for (header, value) in [
+        ("Cookie", "session=privatecookie; preference=a"), ("X-Token", "privatetoken extra"),
+        ("Location", url.absoluteString), ("Content-Location", url.absoluteString),
+    ] {
         let line = WireLog.headerLine(field: header, value: value, arrow: "←").rendered(with: DigestMasker())
         #expect(!line.contains("private"))
     }
@@ -181,6 +212,8 @@ func privateHeaderAndURLComponents() {
     #expect(line.contains(String(error.errorCode)))
 }
 
+/// Describes a redirect whose next request carries a replayed registration
+/// body and expects that body absent from the lines, even at bodies level.
 @Test("A redirected request keeps the original exchange body private")
 func redirectLogOmitsReplayedBody() {
     var next = URLRequest(url: URL.constant("https://auth.invalid/next"))
@@ -191,6 +224,8 @@ func redirectLogOmitsReplayedBody() {
     #expect(!lines.rendered().joined().contains("private-registration"))
 }
 
+/// Describes a 307 redirect at the off level, with and without an origin, and
+/// expects no lines.
 @Test("Disabled wire logging produces no redirect lines")
 func disabledRedirectLog() {
     let next = URLRequest(url: URL.constant("https://auth.invalid/next"))

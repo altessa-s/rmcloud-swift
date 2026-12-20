@@ -25,6 +25,9 @@ excluded:
   - RMCloud.xcodeproj
 
 disabled_rules:
+  # swift-format puts the brace of a multi-line condition or signature on its
+  # own line, which this rule rejects. The formatter decides layout.
+  - opening_brace
   # 6 occurrences, consistently, across Package.swift and the tests. That is
   # a house style, and the linter does not get a vote.
   - trailing_comma

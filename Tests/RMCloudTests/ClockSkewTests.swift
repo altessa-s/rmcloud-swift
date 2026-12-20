@@ -3,8 +3,9 @@
 // found in the LICENSE file.
 
 import Foundation
-@testable import RMCloud
 import Testing
+
+@testable import RMCloud
 
 // A token is judged fresh by its own `exp`, and `exp` is the server's clock.
 // On a Mac whose clock had run six hours ahead, every token the server issued
@@ -14,15 +15,18 @@ import Testing
 // The token's `iat` says what time the server thinks it is, and that is what
 // these tests hold the provider to.
 
+/// The server's clock reading, in Unix seconds, at which the synthetic tokens are issued.
 private let serverNow = 1_794_313_113
+/// Token lifetime in seconds: three hours.
 private let threeHours = 10_800
 
-/// A token the server issued at `serverNow`, good for three hours by its own
-/// clock.
+/// A synthetic token with `iat` at `serverNow` and `exp` three hours later.
 private func tokenIssuedNow() -> String {
     syntheticToken(claims: #"{"iat": \#(serverNow), "exp": \#(serverNow + threeHours)}"#)
 }
 
+/// Reads `iat` from an integer claim and from a fractional one, and gets nil
+/// when the claim is missing or the token is not a JWT.
 @Test("iat is read like exp: a whole number or a double, nil when absent")
 func issuedAtIsRead() {
     #expect(
@@ -37,6 +41,9 @@ func issuedAtIsRead() {
     #expect(TokenProvider.issuedAt(of: "not-a-token") == nil)
 }
 
+/// Buys a token while the local clock runs six hours ahead of the server's
+/// and expects it to be saved, reused without a second purchase, and the
+/// skew to be measured as +6 hours.
 @Test("A token bought on a Mac hours ahead of the server is kept and reused")
 func aSkewedClockKeepsTheBoughtToken() async throws {
     let mac = Date(timeIntervalSince1970: TimeInterval(serverNow + 6 * 3600))
@@ -55,6 +62,8 @@ func aSkewedClockKeepsTheBoughtToken() async throws {
     #expect(await tokens.clockSkew.map { Int($0) } == 6 * 3600)
 }
 
+/// Buys a token while the local clock runs two hours behind the server's and
+/// expects it to be kept and reused once, with the skew measured as -2 hours.
 @Test("A token bought on a Mac behind the server is judged by the server's clock too")
 func aClockBehindTheServerIsAllowedFor() async throws {
     // Two hours behind: by this Mac's clock the token has five hours left,
@@ -75,6 +84,8 @@ func aClockBehindTheServerIsAllowedFor() async throws {
     #expect(await tokens.clockSkew.map { Int($0) } == -2 * 3600)
 }
 
+/// Buys a token with the clocks two seconds apart and expects a skew of 2
+/// seconds. A token without `iat` must leave the skew nil.
 @Test("With the clocks agreeing nothing changes, and a token without iat measures nothing")
 func agreeingClocksMeasureNoSkew() async throws {
     let mac = Date(timeIntervalSince1970: TimeInterval(serverNow + 2))
@@ -96,6 +107,8 @@ func agreeingClocksMeasureNoSkew() async throws {
     #expect(await unmeasured.clockSkew == nil)
 }
 
+/// Stores a token that is dead by the server's clock while the Mac runs
+/// ahead, and expects it to be replaced by exactly one purchase that is saved.
 @Test("A dead token is still replaced once the skew is allowed for")
 func aTokenPastItsLifeIsStillReplaced() async throws {
     // Six hours ahead, and the stored token — bought by an earlier process
@@ -115,10 +128,13 @@ func aTokenPastItsLifeIsStillReplaced() async throws {
     #expect(transport.requests.count == 1)
 }
 
+/// Buys a token whose `iat` of 1e30 cannot be a date and expects the token to
+/// be returned with the clock skew left nil.
 @Test("An unrepresentable issuance time cannot calibrate the account clock")
 func malformedIssuanceTime() async throws {
     let bought = syntheticToken(claims: #"{"iat":1e30}"#)
-    let provider = TokenProvider(transport: ScriptedTransport([.init(body: bought)]), secrets: InMemorySecrets([.deviceToken: "device"]))
+    let provider = TokenProvider(
+        transport: ScriptedTransport([.init(body: bought)]), secrets: InMemorySecrets([.deviceToken: "device"]))
     #expect(try await provider.userToken() == bought)
     #expect(await provider.clockSkew == nil)
 }

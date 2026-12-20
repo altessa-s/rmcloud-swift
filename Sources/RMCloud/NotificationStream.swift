@@ -3,10 +3,11 @@
 // found in the LICENSE file.
 
 import Foundation
-#if canImport(FoundationNetworking)
-import FoundationNetworking
-#endif
 import RedactLog
+
+#if canImport(FoundationNetworking)
+    import FoundationNetworking
+#endif
 
 /// The cloud's push channel: a websocket that carries "SyncComplete" when
 /// another client finishes writing the root — the `broadcast` flag of the
@@ -22,9 +23,12 @@ import RedactLog
 /// down. Frames are deliberately not trusted for their contents — the poller
 /// re-reads the root anyway, so a spurious wake costs one cheap request.
 public actor NotificationStream {
+    /// The reconnecting loop and everything it needs.
     private let listener: Listener
+    /// The running connection task, `nil` until `start()` is called.
     private var connection: Task<Void, Never>?
 
+    /// Create a stream; nothing connects until `start()`.
     public init(
         // Pinned to production by default, which is what naming no host has
         // always meant here: a stream built without one goes where the
@@ -44,8 +48,10 @@ public actor NotificationStream {
 
     deinit { connection?.cancel() }
 
+    /// Begin listening, once. Further calls do nothing.
     public func start() {
         guard connection == nil else { return }
+
         // The listening task must not keep the stream that owns it alive.
         connection = Task { [listener] in await listener.run() }
     }
@@ -53,22 +59,31 @@ public actor NotificationStream {
     /// Wait for the current run to release its socket before a restart.
     public func stop() async {
         guard let running = connection else { return }
+
         running.cancel()
         await running.value
+
         if connection == running { connection = nil }
     }
 }
 
+/// State and logic of the reconnecting listener, kept apart from the actor that owns the task.
 private struct Listener: Sendable {
+    /// Finds the notifications host.
     let resolver: EndpointResolver
+    /// Supplies tokens for the handshake.
     let tokens: TokenProvider
+    /// Opens the notifications socket for each connection attempt.
     let sockets: any WebSocketConnecting
+    /// Waits between reconnection attempts.
     let sleeper: any Sleeping
+    /// Receives each signal read from the socket.
     let onSignal: @Sendable (NotificationSignal) -> Void
 
     /// Reconnect pauses: starts small, doubles to a ceiling. A dropped
     /// socket is routine — sleep, network changes — not an error.
     private static let reconnectBase: Duration = .seconds(1)
+    /// The longest pause between reconnection attempts.
     private static let reconnectCeiling: Duration = .seconds(60)
 
     /// How long the socket may stay silent before it is asked whether it is
@@ -80,8 +95,10 @@ private struct Listener: Sendable {
     /// the service's number: nothing in the protocol states one.
     let pingInterval: Duration
 
+    /// Connect, listen and reconnect with growing pauses until the task is cancelled.
     func run() async {
         var failures = 0
+
         while !Task.isCancelled {
             // Which token this attempt went out with. A 401 has to name it:
             // by the time a refusal is back the provider may hold a newer
@@ -91,11 +108,14 @@ private struct Listener: Sendable {
                 let token = try await tokens.userToken()
                 sent = token
                 let opened = try await connect(using: token)
+
                 defer { opened.cancel() }
+
                 // The handshake can finish after the stop that cancelled us —
                 // it is a round trip, and cancelling only asks. A stream
                 // nobody is listening to must not announce itself.
                 guard !Task.isCancelled else { break }
+
                 failures = 0
                 Log.cloud.info("notification socket connected")
                 onSignal(.connected)
@@ -112,23 +132,27 @@ private struct Listener: Sendable {
                 }
             } catch {
                 guard !Task.isCancelled else { break }
+
                 // A 401 means the user token aged out mid-connection: refuse
                 // the one that was sent, so the next attempt fetches a fresh
                 // one and nothing newer is thrown away with it.
                 if isUnauthorized(error), let sent {
                     await tokens.invalidateUserToken(sent)
                 }
+
                 // Nothing to reconnect to: this platform has no socket at all.
                 // The caller hears it once through `onSignal` and the task ends.
                 if case .unsupportedOnThisPlatform = error as? CloudError {
                     onSignal(.dropped(error))
                     return
                 }
+
                 Log.cloud.debug(
                     "notification socket dropped: \(String(describing: error), .public)"
                 )
                 onSignal(.dropped(error))
             }
+
             failures += 1
             let backoff = min(
                 Self.reconnectBase * (1 << min(failures, 6)),
@@ -138,39 +162,49 @@ private struct Listener: Sendable {
         }
     }
 
+    /// Open a socket authenticated with `token`.
     private func connect(using token: String) async throws -> any WebSocketReceiving {
         let endpoint = await resolver.notificationsHost()
+
         guard var address = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else {
             throw URLError(.badURL)
         }
+
         // The resolver shares the sync service's HTTP origin with the socket.
         switch address.scheme?.lowercased() {
         case "http": address.scheme = "ws"
         case "https": address.scheme = "wss"
         default: break
         }
+
         guard let url = address.url else { throw URLError(.badURL) }
+
         var request = ProtocolRequest.to(url)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         return try await sockets.connect(to: request)
     }
 
+    /// Read frames from `socket` and report signals, ignoring events from `ownDevice`.
     private func listen(to socket: any WebSocketReceiving, ownDevice: String?) async throws {
         // The keepalive runs beside the reading rather than between two frames.
         // The channel goes quiet for hours at a time, and reading is the one
         // thing that cannot tell a live socket from one that something in the
         // middle dropped without telling either end.
         let keepingAlive = Task { await keepAlive(socket) }
+
         defer { keepingAlive.cancel() }
 
         while !Task.isCancelled {
             let frame = try await socket.receive()
+
             guard !Task.isCancelled else { return }
+
             guard let event = NotificationEvent(frame: frame, ownDevice: ownDevice) else {
                 Log.cloud.debug("notification event: unparsed")
                 onSignal(.unreadableFrame(frame))
                 continue
             }
+
             Log.cloud.debug("notification event: \(event.event ?? "unnamed", .public)")
             onSignal(.event(event))
         }
@@ -221,6 +255,7 @@ private struct Listener: Sendable {
     /// new one each time is how the recovery earned itself a 429.
     private func isUnauthorized(_ error: any Error) -> Bool {
         if case CloudError.unauthorized = error { return true }
+
         return false
     }
 }

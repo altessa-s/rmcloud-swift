@@ -3,10 +3,11 @@
 // found in the LICENSE file.
 
 import Foundation
-#if canImport(FoundationNetworking)
-import FoundationNetworking
-#endif
 import RedactLog
+
+#if canImport(FoundationNetworking)
+    import FoundationNetworking
+#endif
 
 /// What happens to a redirect before this client follows it.
 ///
@@ -40,11 +41,13 @@ enum Redirects {
     /// same, so the token comes off.
     static func following(_ redirect: URLRequest, from previous: URL?) -> URLRequest {
         guard redirect.value(forHTTPHeaderField: authorization) != nil else { return redirect }
+
         guard sameOrigin(previous, redirect.url) else {
             var stripped = redirect
             stripped.setValue(nil, forHTTPHeaderField: authorization)
             return stripped
         }
+
         return redirect
     }
 
@@ -63,9 +66,10 @@ enum Redirects {
         token: String?
     ) -> URLRequest {
         guard sameOrigin(original, following.url),
-              following.value(forHTTPHeaderField: authorization) == nil,
-              let token
+            following.value(forHTTPHeaderField: authorization) == nil,
+            let token
         else { return following }
+
         var restored = following
         restored.setValue(token, forHTTPHeaderField: authorization)
         return restored
@@ -99,19 +103,23 @@ enum Redirects {
     /// hostname is not a redirect to somewhere else.
     static func sameOrigin(_ one: URL?, _ other: URL?) -> Bool {
         guard let one, let other,
-              let scheme = one.scheme?.lowercased(),
-              let otherScheme = other.scheme?.lowercased(),
-              let host = one.host()?.lowercased(),
-              let otherHost = other.host()?.lowercased()
+            let scheme = one.scheme?.lowercased(),
+            let otherScheme = other.scheme?.lowercased(),
+            let host = one.host()?.lowercased(),
+            let otherHost = other.host()?.lowercased()
         else { return false }
+
         let transport = handshakeScheme(scheme)
+
         guard transport == handshakeScheme(otherScheme), host == otherHost else { return false }
 
         let impliedPort = defaultPort(for: transport)
         return (one.port ?? impliedPort) == (other.port ?? impliedPort)
     }
 
-    // A WebSocket handshake redirect can spell its origin using either URL scheme.
+    /// Map a web socket scheme to the HTTP scheme used for origin comparison.
+    ///
+    /// A WebSocket handshake redirect can spell its origin using either URL scheme.
     private static func handshakeScheme(_ scheme: String) -> String {
         switch scheme {
         case "wss": return "https"
@@ -120,6 +128,7 @@ enum Redirects {
         }
     }
 
+    /// The default port of an HTTP scheme, `nil` for any other.
     private static func defaultPort(for scheme: String) -> Int? {
         switch scheme {
         case "https": return 443
@@ -142,17 +151,23 @@ func followRedirect(
     on task: URLSessionTask
 ) -> URLRequest? {
     let original = task.originalRequest
+
     // The registration body contains the one-time code. Stripping a header cannot protect it.
     if ProtocolRequest.isCredentialExchange(original?.url),
-       !Redirects.sameOrigin(original?.url, request.url) { return nil }
+        !Redirects.sameOrigin(original?.url, request.url)
+    {
+        return nil
+    }
 
     let following = Redirects.followed(
         request,
         from: response.url ?? task.currentRequest?.url,
         startedAt: original
     )
+
     if following.value(forHTTPHeaderField: Redirects.authorization)
-        != request.value(forHTTPHeaderField: Redirects.authorization) {
+        != request.value(forHTTPHeaderField: Redirects.authorization)
+    {
         // Worth a line even though nothing failed: the hop is invisible
         // otherwise, and a request that arrives without a token is answered
         // 401 by whoever expects one.
@@ -160,6 +175,7 @@ func followRedirect(
             "redirect leaves the origin: the token is not carried to \(following.url?.host() ?? "elsewhere", .public)"
         )
     }
+
     WireLog.redirected(from: response, to: following, origin: original?.url)
     return following
 }

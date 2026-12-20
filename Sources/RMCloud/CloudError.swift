@@ -3,14 +3,16 @@
 // found in the LICENSE file.
 
 import Foundation
+
 #if canImport(FoundationNetworking)
-import FoundationNetworking
+    import FoundationNetworking
 #endif
 
 /// The protocol's errors. HTTP statuses and network failures become these
 /// before they leave the package, so the UI never takes HTTP apart.
 /// Cancellation is the exception: `URLError.cancelled` is rethrown unchanged
 /// so the file provider can see the system's own abort (see `transportFailure`).
+///
 /// Frozen: this framework ships in lockstep with whatever links it, so there is no
 /// ABI to protect — and an exhaustive `switch` over these cases in a consumer is
 /// the point. The one place that translates them into a user-facing error must
@@ -127,44 +129,45 @@ public enum CloudError: Error, Sendable, Equatable {
     case oversizedResponse(bytes: Int, limit: Int)
 }
 
-// Equality spelled out rather than synthesised.
-//
-// `@frozen` lets a consumer compare two values directly, through the witness
-// the compiler derives — and that witness is internal, so it is absent from
-// this module's symbol table when RMCloud is linked as a binary framework. A
-// generic comparison still goes through the exported protocol witness and is
-// fine; a concrete one — `error == .noRootYet`, with both types in view —
-// resolves in a release build, where it is inlined, and fails to link in a
-// debug one. Declaring `==` here puts the comparison behind an exported
-// symbol, which costs nothing and keeps `@frozen`: a new case must still
-// break a consumer's build rather than fall into an `@unknown default`.
+/// Equality spelled out rather than synthesised.
+///
+/// `@frozen` lets a consumer compare two values directly, through the witness
+/// the compiler derives — and that witness is internal, so it is absent from
+/// this module's symbol table when RMCloud is linked as a binary framework. A
+/// generic comparison still goes through the exported protocol witness and is
+/// fine; a concrete one — `error == .noRootYet`, with both types in view —
+/// resolves in a release build, where it is inlined, and fails to link in a
+/// debug one. Declaring `==` here puts the comparison behind an exported
+/// symbol, which costs nothing and keeps `@frozen`: a new case must still
+/// break a consumer's build rather than fall into an `@unknown default`.
 extension CloudError {
+    /// Compare two errors case by case.
     public static func == (lhs: CloudError, rhs: CloudError) -> Bool {
         switch (lhs, rhs) {
         case (.notRegistered, .notRegistered),
-             (.invalidOneTimeCode, .invalidOneTimeCode),
-             (.unauthorized, .unauthorized),
-             (.accountWithoutTablet, .accountWithoutTablet),
-             (.noRootYet, .noRootYet):
+            (.invalidOneTimeCode, .invalidOneTimeCode),
+            (.unauthorized, .unauthorized),
+            (.accountWithoutTablet, .accountWithoutTablet),
+            (.noRootYet, .noRootYet):
             true
-        case let (.unsupportedSchema(left), .unsupportedSchema(right)): left == right
-        case let (.malformedIndex(leftLine, leftReason), .malformedIndex(rightLine, rightReason)):
+        case (.unsupportedSchema(let left), .unsupportedSchema(let right)): left == right
+        case (.malformedIndex(let leftLine, let leftReason), .malformedIndex(let rightLine, let rightReason)):
             leftLine == rightLine && leftReason == rightReason
-        case let (.malformedResponse(left), .malformedResponse(right)): left == right
-        case let (.hashMismatch(leftExpected, leftActual), .hashMismatch(rightExpected, rightActual)):
+        case (.malformedResponse(let left), .malformedResponse(let right)): left == right
+        case (.hashMismatch(let leftExpected, let leftActual), .hashMismatch(let rightExpected, let rightActual)):
             leftExpected == rightExpected && leftActual == rightActual
-        case let (.missingHash(left), .missingHash(right)): left == right
-        case let (.rateLimited(left), .rateLimited(right)): left == right
-        case let (.notOnThisPlan(left), .notOnThisPlan(right)): left == right
-        case let (.rootConflict(left), .rootConflict(right)): left == right
-        case let (.http(leftStatus, leftPath), .http(rightStatus, rightPath)):
+        case (.missingHash(let left), .missingHash(let right)): left == right
+        case (.rateLimited(let left), .rateLimited(let right)): left == right
+        case (.notOnThisPlan(let left), .notOnThisPlan(let right)): left == right
+        case (.rootConflict(let left), .rootConflict(let right)): left == right
+        case (.http(let leftStatus, let leftPath), .http(let rightStatus, let rightPath)):
             leftStatus == rightStatus && leftPath == rightPath
-        case let (.writeRejected(leftStatus, leftDetail), .writeRejected(rightStatus, rightDetail)):
+        case (.writeRejected(let leftStatus, let leftDetail), .writeRejected(let rightStatus, let rightDetail)):
             leftStatus == rightStatus && leftDetail == rightDetail
-        case let (.transport(left), .transport(right)): left == right
-        case let (.unsupportedOnThisPlatform(left), .unsupportedOnThisPlatform(right)): left == right
-        case let (.nothingToAsk(left), .nothingToAsk(right)): left == right
-        case let (.oversizedResponse(leftBytes, leftLimit), .oversizedResponse(rightBytes, rightLimit)):
+        case (.transport(let left), .transport(let right)): left == right
+        case (.unsupportedOnThisPlatform(let left), .unsupportedOnThisPlatform(let right)): left == right
+        case (.nothingToAsk(let left), .nothingToAsk(let right)): left == right
+        case (.oversizedResponse(let leftBytes, let leftLimit), .oversizedResponse(let rightBytes, let rightLimit)):
             leftBytes == rightBytes && leftLimit == rightLimit
         default: false
         }
@@ -194,7 +197,8 @@ func transportFailure(_ error: URLError) -> any Error {
     error.code == .cancelled ? error : CloudError.transport(code: error.errorCode)
 }
 
-public extension CloudError {
+/// Mapping from HTTP status codes to errors.
+extension CloudError {
     /// What an unsuccessful response code means in the protocol's terms, or
     /// `nil` when the code is a success.
     ///
@@ -209,7 +213,7 @@ public extension CloudError {
     /// `body` is what came back with the refusal, where the caller has it. Only
     /// one status makes anything of it — see `notOnThisPlan` — and a caller
     /// whose body never came into memory is free to say nothing.
-    static func fromHTTP(
+    public static func fromHTTP(
         _ response: HTTPURLResponse,
         body: Data? = nil,
         unauthorizedAs unauthorized: CloudError = .unauthorized
@@ -236,14 +240,15 @@ public extension CloudError {
     /// sentence that matters is at the front — the official client reads a
     /// hundred bytes of a 402 and no more. Empty where there was no body: the
     /// absence is reported as an absence rather than as an explanation.
-    static func detail(of body: Data?) -> String {
+    public static func detail(of body: Data?) -> String {
         guard let body else { return "" }
+
         return String(decoding: body.prefix(detailLimit), as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// How much of a refusal's body is kept.
-    static let detailLimit = 500
+    public static let detailLimit = 500
 
     /// Whether this is the fault of the one document being read, rather than
     /// of the connection, the account or the service.
@@ -257,7 +262,7 @@ public extension CloudError {
     /// library that looks almost empty. That picture is then written to the
     /// index as deletions, and the mirror under Time Machine deletes the files
     /// to match.
-    var isDocumentLocal: Bool {
+    public var isDocumentLocal: Bool {
         switch self {
         case .unsupportedSchema, .malformedIndex, .hashMismatch, .missingHash:
             true
@@ -276,9 +281,9 @@ public extension CloudError {
         case .notOnThisPlan:
             false
         case .notRegistered, .invalidOneTimeCode, .unauthorized,
-             .accountWithoutTablet, .noRootYet, .malformedResponse,
-             .rateLimited, .rootConflict, .writeRejected, .transport,
-             .oversizedResponse, .nothingToAsk, .unsupportedOnThisPlatform:
+            .accountWithoutTablet, .noRootYet, .malformedResponse,
+            .rateLimited, .rootConflict, .writeRejected, .transport,
+            .oversizedResponse, .nothingToAsk, .unsupportedOnThisPlatform:
             false
         }
     }
@@ -292,8 +297,9 @@ public extension CloudError {
     /// device with no network answers `-1009` for every host equally, and
     /// reading that as "the region host is wrong" would move an account off
     /// its own host on the strength of a walk out of Wi-Fi range.
-    var meansHostIsNotThere: Bool {
+    public var meansHostIsNotThere: Bool {
         guard case .transport(let code) = self else { return false }
+
         return Self.hostNotThereCodes.contains(code)
     }
 

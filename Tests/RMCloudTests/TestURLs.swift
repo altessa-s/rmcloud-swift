@@ -13,6 +13,7 @@ import Foundation
 /// run with a signal, leaving the case that failed the one thing the output does
 /// not name.
 extension URL {
+    /// A URL from a literal, failing the test rather than crashing when the text is not a URL.
     static func constant(
         _ text: String,
         file: StaticString = #fileID,
@@ -21,6 +22,7 @@ extension URL {
         guard let url = URL(string: text) else {
             preconditionFailure("not a URL: \(text)", file: file, line: line)
         }
+
         return url
     }
 }

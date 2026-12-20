@@ -3,10 +3,11 @@
 // found in the LICENSE file.
 
 import Foundation
-#if canImport(FoundationNetworking)
-import FoundationNetworking
-#endif
 import RedactLog
+
+#if canImport(FoundationNetworking)
+    import FoundationNetworking
+#endif
 
 /// Where this client talks to, decided in one place.
 ///
@@ -41,8 +42,11 @@ public actor EndpointResolver {
     private let configured: CloudEndpoints
     /// Whether that naming is final. An override is a decision, not a default.
     private let pinned: Bool
+    /// Used to read the region from the account.
     private let transport: any HTTPTransporting
+    /// Token source for the region request, `nil` when the hosts are fixed.
     private let tokens: TokenProvider?
+    /// The clock, replaceable in tests.
     private let now: @Sendable () -> Date
 
     /// The region, remembered against the token it was read from: a token is
@@ -59,6 +63,7 @@ public actor EndpointResolver {
     /// already been said out loud. Once is a notice; every hour is noise.
     private var reportedAuthDrift = false
 
+    /// Create a resolver over configured endpoints, optionally pinned so that it never asks the account.
     public init(
         configured: CloudEndpoints = .production,
         pinned: Bool = false,
@@ -89,9 +94,11 @@ public actor EndpointResolver {
     /// service on its own.
     public func endpoints() async -> CloudEndpoints {
         guard !pinned, !demoted, let region = await region() else { return configured }
+
         // Demotion can occur while the token exchange is suspended.
         guard !demoted else { return configured }
         guard let host = CloudEndpoints.tectonic(region: region) else { return configured }
+
         var resolved = configured
         resolved.syncHost = host
         return resolved
@@ -104,14 +111,18 @@ public actor EndpointResolver {
     /// where the socket is served from anyway on this account.
     public func notificationsHost() async -> URL {
         let endpoints = await endpoints()
+
         guard !pinned, !demoted else { return configured.notifications }
 
         let answer = await discovery(from: endpoints)
+
         // Demotion supersedes both the published host and the fallback captured above.
         guard !demoted else { return configured.notifications }
 
         let host = answer?.notificationsHost(region: await region(), sync: endpoints.syncHost)
+
         guard !demoted else { return configured.notifications }
+
         return host.map(CloudEndpoints.notifications(on:)) ?? endpoints.notifications
     }
 
@@ -125,6 +136,7 @@ public actor EndpointResolver {
     /// failure it is avoiding looks exactly like the network being away.
     public func syncHostFailed() {
         guard !pinned, !demoted else { return }
+
         demoted = true
         Log.cloud.notice("the region host did not answer; falling back to the configured sync host")
     }
@@ -139,7 +151,9 @@ public actor EndpointResolver {
     /// yet" into "cannot decide where to go".
     private func region() async -> String? {
         guard let tokens, let token = try? await tokens.userToken() else { return nil }
+
         if let regionOfToken, regionOfToken.token == token { return regionOfToken.region }
+
         let region = (JWT.claims(of: token)?["tectonic"] as? String)
             .flatMap { CloudEndpoints.tectonic(region: $0) != nil ? $0.lowercased() : nil }
         regionOfToken = (token, region)
@@ -155,9 +169,12 @@ public actor EndpointResolver {
         if let attempt, now().timeIntervalSince(attempt.at) < DiscoveryEndpoints.lifetime {
             return attempt.answer
         }
+
         let answer = await DiscoveryEndpoints.fetch(from: endpoints, using: transport)
         attempt = (now(), answer)
+
         if let answer { noticeAuthDrift(answer) }
+
         return answer
     }
 
@@ -171,8 +188,9 @@ public actor EndpointResolver {
     /// beats learning it from an onboarding that stopped working.
     private func noticeAuthDrift(_ answer: DiscoveryEndpoints) {
         guard !reportedAuthDrift, let published = answer.webapp?.host(),
-              published != configured.authHost.host()
+            published != configured.authHost.host()
         else { return }
+
         reportedAuthDrift = true
         Log.cloud.notice(
             "discovery publishes a different auth host: \(published, .public)"

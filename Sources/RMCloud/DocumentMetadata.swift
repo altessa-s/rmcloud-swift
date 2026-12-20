@@ -10,9 +10,13 @@ import Foundation
 /// and it hands back the fields a caller needs already resolved — not the
 /// wire's own field names, and not this type.
 struct DocumentMetadata: Decodable, Sendable {
+    /// The name shown to the user.
     let visibleName: String
+    /// The ID of the containing folder.
     let parent: String?
+    /// The record type, such as "DocumentType" or "CollectionType".
     let type: String
+    /// The deletion flag, when present.
     let deleted: Bool?
     /// The tablet's favourite star. Optional because it is: not every record
     /// carries the field, and an absent flag means "not a favourite" rather
@@ -30,11 +34,15 @@ struct DocumentMetadata: Decodable, Sendable {
     /// protocol is reverse-engineered, an unfamiliar value is possible, and
     /// it is treated as a document — same as before the enum appeared.
     private enum DocumentType: String {
+        /// A folder.
         case collection = "CollectionType"
+        /// A document.
         case document = "DocumentType"
+        /// A page template.
         case template = "TemplateType"
     }
 
+    /// Whether the record is a folder.
     var isFolder: Bool { DocumentType(rawValue: type) == .collection }
 
     /// A page template ("OKR layout", "Weekly planner" and the like). It
@@ -49,13 +57,16 @@ struct DocumentMetadata: Decodable, Sendable {
     /// An empty parent means the library root.
     var parentID: String? {
         guard let parent, !parent.isEmpty, parent != "trash" else { return nil }
+
         return parent
     }
 
+    /// The last-modified time, or the distant past when the field is missing or unreadable.
     var modifiedDate: Date {
         guard let lastModified, let milliseconds = Double(lastModified), milliseconds.isFinite else {
             return .distantPast
         }
+
         return Date(timeIntervalSince1970: milliseconds / 1000)
     }
 
@@ -63,6 +74,7 @@ struct DocumentMetadata: Decodable, Sendable {
     /// creation column is better empty than showing 1970 on every folder.
     var createdDate: Date? {
         guard let createdTime, let milliseconds = Double(createdTime), milliseconds.isFinite else { return nil }
+
         return Date(timeIntervalSince1970: milliseconds / 1000)
     }
 }

@@ -3,11 +3,12 @@
 // found in the LICENSE file.
 
 import Foundation
-#if canImport(FoundationNetworking)
-import FoundationNetworking
-#endif
 import RedactLog
 import Synchronization
+
+#if canImport(FoundationNetworking)
+    import FoundationNetworking
+#endif
 
 /// The wire, written out: what went to the service and what came back.
 ///
@@ -40,32 +41,42 @@ public enum WireLog {
     /// Frozen, for the reason given on `CloudError`.
     @frozen
     public enum Level: String, Sendable, CaseIterable {
+        /// Nothing is logged.
         case off
+        /// Request and response lines and headers, without bodies.
         case headers
+        /// Everything in `headers` plus readable bodies.
         case bodies
     }
 
     /// What the environment asked for, read once.
     public static let level = Level(named: ProcessInfo.processInfo.environment[variable])
 
+    /// The environment variable that selects the level.
     public static let variable = "RMCLOUD_WIRE_LOG"
 
+    /// Whether any logging is on.
     static var isOn: Bool { level != .off }
 
     // MARK: - What is written
 
+    /// Log an outgoing request.
     static func sent(_ request: URLRequest) {
         guard isOn else { return }
+
         announceOnce()
+
         for line in describe(request, level: level) { write(line) }
     }
 
+    /// Log a received response and, at the `bodies` level, its body.
     static func received(
         _ response: HTTPURLResponse,
         body: Data?,
         for request: URLRequest
     ) {
         guard isOn else { return }
+
         for line in describe(response, body: body, for: request, level: level) { write(line) }
     }
 
@@ -78,7 +89,9 @@ public enum WireLog {
         for request: URLRequest
     ) {
         guard isOn else { return }
+
         for line in describe(response, body: nil, for: request, level: level) { write(line) }
+
         write("  ← body: \(bytes(), .public) bytes into a file")
     }
 
@@ -87,9 +100,11 @@ public enum WireLog {
     /// storage URL, and a hop nobody sees is a hop nobody can suspect.
     static func redirected(from response: HTTPURLResponse, to request: URLRequest, origin: URL?) {
         guard isOn else { return }
+
         for line in describeRedirect(response, to: request, origin: origin, level: level) { write(line) }
     }
 
+    /// Describe a redirect, noting whether it leaves the origin.
     static func describeRedirect(
         _ response: HTTPURLResponse, to request: URLRequest, origin: URL?, level: Level
     ) -> [LogMessage] {
@@ -97,18 +112,23 @@ public enum WireLog {
 
         // The body was logged at its original endpoint, where its credential policy is known.
         let detail: Level = origin == nil || ProtocolRequest.isCredentialExchange(origin) ? .headers : level
-        return ["→→ \(response.statusCode, .public) redirect to \(safe(request.url), .public)"] + describe(request, level: detail)
+        return ["→→ \(response.statusCode, .public) redirect to \(safe(request.url), .public)"]
+            + describe(request, level: detail)
     }
 
+    /// Log a failed request.
     static func failed(_ error: any Error, for request: URLRequest) {
         guard isOn else { return }
+
         write(describe(error, for: request))
     }
 
+    /// Describe a transport error with secrets removed.
     static func describe(_ error: any Error, for request: URLRequest) -> LogMessage {
         // URL errors can include the original signed URL in their userInfo.
         let failure = error as NSError
-        return "←! \(method(of: request), .public) \(safe(request.url), .public) — \(failure.domain, .public) \(failure.code, .public)"
+        return
+            "←! \(method(of: request), .public) \(safe(request.url), .public) — \(failure.domain, .public) \(failure.code, .public)"
     }
 
     // MARK: - What the lines say
@@ -118,10 +138,12 @@ public enum WireLog {
     /// rather than a wrong answer.
     static func describe(_ request: URLRequest, level: Level) -> [LogMessage] {
         guard level != .off else { return [] }
+
         var lines: [LogMessage] = [
-            "→ \(method(of: request), .public) \(safe(request.url), .public)",
+            "→ \(method(of: request), .public) \(safe(request.url), .public)"
         ]
         lines += headerLines(request.allHTTPHeaderFields, arrow: "  →")
+
         if let body = bodyLine(
             request.httpBody,
             contentType: request.value(forHTTPHeaderField: "content-type"),
@@ -131,9 +153,11 @@ public enum WireLog {
         ) {
             lines.append(body)
         }
+
         return lines
     }
 
+    /// Describe a response at the given level.
     static func describe(
         _ response: HTTPURLResponse,
         body: Data?,
@@ -141,8 +165,9 @@ public enum WireLog {
         level: Level
     ) -> [LogMessage] {
         guard level != .off else { return [] }
+
         var lines: [LogMessage] = [
-            "← \(response.statusCode, .public) \(method(of: request), .public) \(safe(request.url), .public)",
+            "← \(response.statusCode, .public) \(method(of: request), .public) \(safe(request.url), .public)"
         ]
         lines += headerLines(
             response.allHeaderFields.reduce(into: [String: String]()) { headers, field in
@@ -150,6 +175,7 @@ public enum WireLog {
             },
             arrow: "  ←"
         )
+
         if let body = bodyLine(
             body,
             contentType: response.value(forHTTPHeaderField: "content-type"),
@@ -159,6 +185,7 @@ public enum WireLog {
         ) {
             lines.append(body)
         }
+
         return lines
     }
 
@@ -179,12 +206,16 @@ public enum WireLog {
     ) -> LogMessage? {
         if ProtocolRequest.isCredentialExchange(request.url) {
             guard let body, !body.isEmpty else { return nil }
+
             return "\(arrow, .public) body: \(body.count, .public) bytes (credential exchange — never printed)"
         }
+
         if let text = bodyText(body, contentType: contentType, level: level) {
             return "\(arrow, .public) body: \(text, .public)"
         }
+
         guard let body else { return nil }
+
         return "\(arrow, .public) body: \(body.count, .public) bytes"
     }
 
@@ -198,12 +229,15 @@ public enum WireLog {
         guard level == .bodies, let data, !data.isEmpty else { return nil }
         guard isReadable(contentType) else { return nil }
         guard let text = String(data: data.prefix(bodyLimit), encoding: .utf8) else { return nil }
+
         let tail = data.count > bodyLimit ? "… (\(data.count) bytes in all)" : ""
         return text.replacingOccurrences(of: "\n", with: "\n     ") + tail
     }
 
+    /// Whether a body with this content type is text worth logging.
     static func isReadable(_ contentType: String?) -> Bool {
         guard let type = contentType?.lowercased() else { return false }
+
         return type.hasPrefix("text/")
             || type.contains("json")
             || type.contains("xml")
@@ -231,24 +265,29 @@ public enum WireLog {
         if ["location", "content-location"].contains(field.lowercased()) {
             return "\(arrow, .public) \(field, .public): \(safe(URL(string: value)), .public)"
         }
+
         guard tag(for: field) == .secret else {
             return "\(arrow, .public) \(field, .public): \(value, .public)"
         }
+
         let parts = value.split(separator: " ", maxSplits: 1)
+
         // Only an authorization scheme is public. Cookie and token values can contain spaces.
         guard ["authorization", "proxy-authorization"].contains(field.lowercased()),
-              parts.count == 2, ["bearer", "basic"].contains(parts[0].lowercased())
+            parts.count == 2, ["bearer", "basic"].contains(parts[0].lowercased())
         else {
             return "\(arrow, .public) \(field, .public): \(value, .secret)"
         }
+
         return "\(arrow, .public) \(field, .public): \(parts[0], .public) \(parts[1], .secret)"
     }
 
     /// What may be done with a header's value, decided by its name.
     static func tag(for field: String) -> LogMessage.Tag {
         let name = field.lowercased()
+
         guard !plainFields.contains(name),
-              secretFields.contains(where: { name.contains($0) })
+            secretFields.contains(where: { name.contains($0) })
         else { return .public }
         return .secret
     }
@@ -258,9 +297,11 @@ public enum WireLog {
     /// the one thing worth reading in these lines.
     static func safe(_ url: URL?) -> String {
         guard let url else { return "<no url>" }
+
         guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             return "<unprintable url>"
         }
+
         let count = parts.queryItems?.count ?? 0
         parts.query = nil
         parts.fragment = nil
@@ -270,10 +311,12 @@ public enum WireLog {
         return count == 0 ? base : "\(base) (+\(count) query items)"
     }
 
+    /// The request's HTTP method, defaulting to GET.
     private static func method(of request: URLRequest) -> String {
         request.httpMethod ?? "GET"
     }
 
+    /// Header and field names whose values are never logged.
     private static let secretFields = ["authorization", "token", "cookie", "signature", "secret"]
 
     /// The named exceptions to the rule above, and they have to be named: the
@@ -308,39 +351,47 @@ public enum WireLog {
         Log.cloud.debug(line)
     }
 
+    /// Whether the level notice has already been written.
     private static let announced = Mutex(false)
 
     /// Said once, at the first request: what is about to be written, and what
     /// of the user's own words is in it.
     private static func announceOnce() {
         let first = announced.withLock { seen -> Bool in
+
             defer { seen = true }
+
             return !seen
         }
+
         guard first else { return }
+
         write("wire log on (\(level.rawValue, .public)): credentials are masked, query strings dropped")
+
         if level == .bodies {
             write("wire log: bodies include document names and the shape of the library")
         }
     }
 }
 
-// Equality spelled out rather than synthesised.
-//
-// `@frozen` lets a consumer compare two values directly, through the witness
-// the compiler derives — and that witness is internal, so it is absent from
-// this module's symbol table when RMCloud is linked as a binary framework.
-// The reference resolves in a release build, where the comparison is inlined,
-// and fails to link in a debug one. Declaring `==` here puts the comparison
-// behind an exported symbol, which costs nothing and keeps `@frozen`: a new
-// case must still break a consumer's build rather than fall into an
-// `@unknown default`.
+/// Equality spelled out rather than synthesised.
+///
+/// `@frozen` lets a consumer compare two values directly, through the witness
+/// the compiler derives — and that witness is internal, so it is absent from
+/// this module's symbol table when RMCloud is linked as a binary framework.
+/// The reference resolves in a release build, where the comparison is inlined,
+/// and fails to link in a debug one. Declaring `==` here puts the comparison
+/// behind an exported symbol, which costs nothing and keeps `@frozen`: a new
+/// case must still break a consumer's build rather than fall into an
+/// `@unknown default`.
 extension WireLog.Level {
+    /// Compare two levels by raw value.
     public static func == (lhs: WireLog.Level, rhs: WireLog.Level) -> Bool {
         lhs.rawValue == rhs.rawValue
     }
 }
 
+/// Reading a level from the environment.
 extension WireLog.Level {
     /// What the variable means, including the spellings a person actually
     /// types. `1` is what a switch is set to when nobody has read the

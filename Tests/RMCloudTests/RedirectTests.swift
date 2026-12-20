@@ -3,11 +3,13 @@
 // found in the LICENSE file.
 
 import Foundation
-#if canImport(FoundationNetworking)
-import FoundationNetworking
-#endif
-@testable import RMCloud
 import Testing
+
+@testable import RMCloud
+
+#if canImport(FoundationNetworking)
+    import FoundationNetworking
+#endif
 
 // What a redirect is allowed to carry.
 //
@@ -24,18 +26,24 @@ import Testing
 
 // MARK: - The rule
 
+/// The authorization value the test requests carry.
 private let token = "Bearer a-user-token"
 
+/// The request that results from following a redirect from one URL to another.
 private func hop(from: String, to: String) -> URLRequest {
     var request = URLRequest(url: URL.constant(to))
     request.setValue(token, forHTTPHeaderField: "Authorization")
     return Redirects.following(request, from: URL.constant(from))
 }
 
+/// Whether the request still carries the authorization token.
 private func carriesToken(_ request: URLRequest) -> Bool {
     request.value(forHTTPHeaderField: "Authorization") == token
 }
 
+/// Follows redirects within one origin, including an explicit default port
+/// and a different spelling of scheme and host, and expects the token to be
+/// kept.
 @Test("A redirect that stays on the origin keeps the token")
 func aRedirectInsideTheOriginKeepsTheToken() {
     #expect(
@@ -56,17 +64,23 @@ func aRedirectInsideTheOriginKeepsTheToken() {
     #expect(carriesToken(hop(from: "https://Sync.Host/a", to: "HTTPS://sync.host/b")))
 }
 
-@Test("WebSocket redirects retain authorization only within the handshake origin", arguments: [
-    ("wss://sync.host", "wss://sync.host:443", true),
-    ("ws://sync.host", "ws://sync.host:80", true),
-    ("wss://sync.host", "https://sync.host", true),
-    ("http://sync.host:80", "ws://sync.host", true),
-    ("wss://sync.host:8443", "https://sync.host:8443", true),
-    ("wss://sync.host", "http://sync.host:443", false),
-    ("ws://sync.host", "https://sync.host:80", false),
-    ("wss://sync.host", "https://sync.host:8443", false),
-    ("wss://sync.host", "https://other.host", false),
-])
+/// Follows redirects between `ws`, `wss`, `http` and `https` URLs and expects
+/// the token kept only when scheme equivalence, default port and host all
+/// match the handshake origin. Checked both for `following` and for
+/// `followed` from the original request.
+@Test(
+    "WebSocket redirects retain authorization only within the handshake origin",
+    arguments: [
+        ("wss://sync.host", "wss://sync.host:443", true),
+        ("ws://sync.host", "ws://sync.host:80", true),
+        ("wss://sync.host", "https://sync.host", true),
+        ("http://sync.host:80", "ws://sync.host", true),
+        ("wss://sync.host:8443", "https://sync.host:8443", true),
+        ("wss://sync.host", "http://sync.host:443", false),
+        ("ws://sync.host", "https://sync.host:80", false),
+        ("wss://sync.host", "https://sync.host:8443", false),
+        ("wss://sync.host", "https://other.host", false),
+    ])
 func webSocketRedirectAuthorization(from: String, to: String, expected: Bool) {
     let original = authorized(URL.constant(from))
     let redirect = URLRequest(url: URL.constant(to))
@@ -75,6 +89,10 @@ func webSocketRedirectAuthorization(from: String, to: String, expected: Bool) {
     #expect(carriesToken(Redirects.followed(redirect, from: original.url, startedAt: original)) == expected)
 }
 
+/// Follows a redirect off the origin and then a second one within the new
+/// host, and expects neither to carry the token. A hop inside the original
+/// origin must still carry it. The second hop must be judged against the
+/// task's origin and not against the hop before it.
 @Test("A second hop elsewhere is not handed the token back")
 func aSecondHopElsewhereDoesNotGetTheTokenBack() {
     let started = authorized(
@@ -109,6 +127,8 @@ func aSecondHopElsewhereDoesNotGetTheTokenBack() {
     #expect(carriesToken(inside))
 }
 
+/// Follows redirects to a storage host, to plain HTTP on the same host, to
+/// another port and to another host, and expects the token dropped each time.
 @Test("A redirect that leaves the origin does not carry the token")
 func aRedirectOffTheOriginDropsTheToken() {
     // The case this exists for: storage answers with a signed URL of its own,
@@ -130,6 +150,7 @@ func aRedirectOffTheOriginDropsTheToken() {
     #expect(!carriesToken(hop(from: "https://sync.host/a", to: "https://other.host/b")))
 }
 
+/// Follows a redirect whose source URL is nil and expects the token dropped.
 @Test("A hop from nowhere identifiable does not carry the token")
 func aHopFromAnUnknownOriginDropsTheToken() {
     var request = URLRequest(url: URL(string: "https://sync.host/b")!)
@@ -137,6 +158,8 @@ func aHopFromAnUnknownOriginDropsTheToken() {
     #expect(!carriesToken(Redirects.following(request, from: nil)))
 }
 
+/// Follows a redirect for a request that has no Authorization header and
+/// expects the request returned with the same URL and still no header.
 @Test("A redirect carrying no token is handed on untouched")
 func aRedirectWithoutATokenIsUntouched() {
     let request = URLRequest(url: URL(string: "https://storage.host/b")!)
@@ -154,21 +177,26 @@ private func authorization(seen at: URL, server: ScriptedServer) -> String? {
         .value
 }
 
-/// A request with a token on it, the way every request in this package carries
-/// one.
+/// A request for `url` carrying the test token as its Authorization header.
 private func authorized(_ url: URL) -> URLRequest {
     var request = URLRequest(url: url)
     request.setValue(token, forHTTPHeaderField: "Authorization")
     return request
 }
 
+/// Sends a request through a live session where the server redirects to
+/// another host. Expects the body to arrive, the first request to carry the
+/// token and the redirect target to receive none.
 @Test("A small request redirected off the origin arrives without the token")
 func aSmallRequestDropsTheTokenOffTheOrigin() async throws {
     let server = try ScriptedServer()
+
     defer { server.stop() }
+
     let target = server.expect(.init(chunks: [Data("the blob".utf8)]), host: "storage.invalid")
     let url = server.expect(.init(redirectsTo: target))
     let session = server.session(delegate: RedirectWatcher())
+
     defer { session.finishTasksAndInvalidate() }
 
     let (data, response) = try await URLSessionTransport(session: session).send(authorized(url))
@@ -182,16 +210,19 @@ func aSmallRequestDropsTheTokenOffTheOrigin() async throws {
     )
 }
 
-// The other half of the same rule. A redirect inside the origin is the same
-// conversation, and a client that stripped the token there would answer its own
-// requests with 401.
+/// Sends a request through a live session where the server redirects within
+/// the same origin and expects the target to receive the token. Stripping it
+/// there would make the client's own requests fail with 401.
 @Test("A small request redirected inside the origin keeps the token")
 func aSmallRequestKeepsTheTokenInsideTheOrigin() async throws {
     let server = try ScriptedServer()
+
     defer { server.stop() }
+
     let target = server.expect(.init(chunks: [Data("the blob".utf8)]))
     let url = server.expect(.init(redirectsTo: target))
     let session = server.session(delegate: RedirectWatcher())
+
     defer { session.finishTasksAndInvalidate() }
 
     _ = try await URLSessionTransport(session: session).send(authorized(url))
@@ -199,17 +230,22 @@ func aSmallRequestKeepsTheTokenInsideTheOrigin() async throws {
     #expect(authorization(seen: target, server: server) == token, "a hop inside one origin lost the token")
 }
 
-// The path an original takes, and the one the protocol actually names as
-// answering with a signed storage URL.
+/// Downloads a file through the router where the server redirects to another
+/// host and expects status 200, the token on the first request and none on
+/// the target. This is the path originals take and the one that gets a signed
+/// storage URL.
 @Test("A download redirected off the origin arrives without the token")
 func aDownloadDropsTheTokenOffTheOrigin() async throws {
     let server = try ScriptedServer()
+
     defer { server.stop() }
+
     let body = Data("the contents of an original".utf8)
     let target = server.expect(.init(chunks: [body]), host: "storage.invalid")
     let url = server.expect(.init(redirectsTo: target))
     let router = DownloadRouter()
     let session = server.session(delegate: router)
+
     defer { session.finishTasksAndInvalidate() }
 
     let (file, response) = try await router.run(
@@ -218,6 +254,7 @@ func aDownloadDropsTheTokenOffTheOrigin() async throws {
         onProgress: { _, _ in },
         in: session
     )
+
     defer { try? FileManager.default.removeItem(at: file) }
 
     #expect(response.statusCode == 200)
@@ -225,12 +262,18 @@ func aDownloadDropsTheTokenOffTheOrigin() async throws {
     #expect(authorization(seen: target, server: server) == nil, "the user token was carried to storage")
 }
 
+/// Asks `followRedirect` about a 307 from the device-token URL to a path on
+/// the same origin and to another host, and expects the first to be followed
+/// and the second to be refused with nil.
 @Test("Credential exchanges can redirect only within their configured origin")
 func credentialRedirectOrigin() {
     let origin = CloudEndpoints.production.newDeviceToken
     let session = URLSession(configuration: .ephemeral)
+
     defer { session.invalidateAndCancel() }
+
     let task = session.dataTask(with: ProtocolRequest.to(origin, method: "POST"))
+
     defer { task.cancel() }
 
     let response = HTTPURLResponse.fake(307, for: origin)

@@ -3,10 +3,11 @@
 // found in the LICENSE file.
 
 import Foundation
-#if canImport(FoundationNetworking)
-import FoundationNetworking
-#endif
 import RedactLog
+
+#if canImport(FoundationNetworking)
+    import FoundationNetworking
+#endif
 
 /// What every request above is made of: a token that may have to be bought
 /// again, a header the protocol demands, and a retry that knows what is worth
@@ -25,6 +26,7 @@ extension CloudClient {
     /// provider may already hold a replacement bought by the request next door.
     func withReauth<T>(_ operation: (String) async throws -> T) async throws -> T {
         let token = try await tokens.userToken()
+
         do {
             return try await operation(token)
         } catch CloudError.unauthorized {
@@ -33,6 +35,7 @@ extension CloudClient {
         }
     }
 
+    /// Fetch `url` with the user token, refreshing it and retrying once if it was rejected.
     func authorizedData(for url: URL, name: String? = nil) async throws -> Data {
         try await withReauth { try await send(url, name: name, token: $0) }
     }
@@ -90,6 +93,7 @@ extension CloudClient {
                 limitBytes: limitBytes,
                 onProgress: onProgress
             )
+
             do {
                 // A refusal lands in the file like anything else, and on this
                 // path the file is all there is. Read only when the answer is
@@ -100,6 +104,7 @@ extension CloudClient {
                 try? FileManager.default.removeItem(at: file)
                 throw error
             }
+
             return file
         }
     }
@@ -111,7 +116,9 @@ extension CloudClient {
     private static func refusalBody(_ response: HTTPURLResponse, in file: URL) -> Data? {
         guard !(200..<300).contains(response.statusCode) else { return nil }
         guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
+
         defer { try? handle.close() }
+
         return try? handle.read(upToCount: CloudError.detailLimit)
     }
 
@@ -124,9 +131,11 @@ extension CloudClient {
     func authorizedRequest(for url: URL, name: String?, token: String) -> URLRequest {
         var request = ProtocolRequest.to(url)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+
         if let name {
             request.setValue(name, forHTTPHeaderField: "rm-filename")
         }
+
         return request
     }
 
@@ -147,12 +156,14 @@ extension CloudClient {
             // The path and the code are not secrets, unlike the headers and
             // the body.
             Log.cloud.error("request failed: \(url.path(), .public) — \(String(describing: error), .public)")
+
             // A host that is not there is not the same failure as a network
             // that is away, and only the first one is about where we chose to
             // go. The retries are already spent by here, so this fires on a
             // host that stayed unreachable — and the resolver takes it once
             // per process.
             if error.meansHostIsNotThere { await resolver.syncHostFailed() }
+
             throw error
         }
     }

@@ -3,8 +3,9 @@
 // found in the LICENSE file.
 
 import Foundation
-@testable import RMCloud
 import Testing
+
+@testable import RMCloud
 
 // The root pointer carries more than a hash and a generation, and this client
 // obeys none of it. What it does instead is notice.
@@ -20,7 +21,7 @@ import Testing
 // service moves it on the fly, and this client deletes for real — tombstones in
 // the index, files in the mirror.
 
-/// What every account has answered so far.
+/// The root advisory every live account has answered with so far.
 private let live = RootAdvisory(
     schemaVersion: 4,
     deletedImmutableAction: "rollback",
@@ -31,6 +32,8 @@ private let live = RootAdvisory(
 
 // MARK: - What is ordinary
 
+/// Expects the live advisory, an empty one, `Rollback` and `None` actions and
+/// schema 3 to count as ordinary.
 @Test("The state every live account answers with is not news")
 func theLiveStateIsOrdinary() {
     #expect(live.isOrdinary)
@@ -44,6 +47,10 @@ func theLiveStateIsOrdinary() {
     #expect(RootAdvisory(schemaVersion: 3).isOrdinary)
 }
 
+/// Expects destructive deletion directives, schema 5, and any of the
+/// never-sent fields (network jobs, missing hashes, an HTTP/2 switch set to
+/// true) to count as not ordinary, and zero missing hashes or a false HTTP/2
+/// switch to stay ordinary.
 @Test("The service asking for something this client does not implement is news")
 func theUnfamiliarIsNews() {
     // The directive that would have this client put back what it deleted, or
@@ -67,13 +74,15 @@ func theUnfamiliarIsNews() {
 
 // MARK: - What is said, and when
 
-// The root is read on every tick of the poller. A line per read would bury the
-// one line that matters under a day of identical ones.
+/// Compares an advisory with itself and expects no remarks. The root is read
+/// on every poller tick, and a line per read would bury the one that matters.
 @Test("A pointer that says what it said before is not remarked on")
 func anUnchangedPointerIsSilent() {
     #expect(live.remarks(since: live).isEmpty)
 }
 
+/// Describes the live advisory with no previous one and expects its schema and
+/// action as remarks. An advisory with only the two acted-on fields has none.
 @Test("The first sighting is described whole")
 func theFirstSightingIsDescribed() {
     let remarks = live.remarks(since: nil)
@@ -82,6 +91,8 @@ func theFirstSightingIsDescribed() {
     #expect(RootAdvisory().remarks(since: nil).isEmpty)
 }
 
+/// Changes the deletion action to `RemoveWithoutTombstone` and expects one
+/// remark showing the old and new values, and the advisory no longer ordinary.
 @Test("A directive that changes is spelled out both ways round")
 func aChangedDirectiveIsSpelledOut() {
     var moved = live
@@ -94,8 +105,8 @@ func aChangedDirectiveIsSpelledOut() {
     #expect(moved.isOrdinary == false)
 }
 
-// A field the service stops sending is the same kind of news as one it changes:
-// a directive that has gone is a directive that no longer says what it said.
+/// Removes the deletion action and expects a remark showing the old value
+/// replaced by "nothing". A directive that has gone no longer says what it said.
 @Test("A field that disappears is a change like any other")
 func aVanishedFieldIsAChange() {
     var gone = live
@@ -104,6 +115,8 @@ func aVanishedFieldIsAChange() {
     #expect(gone.remarks(since: live) == ["deletedImmutableAction rollback → nothing"])
 }
 
+/// Adds a `maxNetworkJobs` of 4 and expects one remark naming the change and
+/// stating that the hint is not followed.
 @Test("A hint that appears is named, and named as not followed")
 func anAppearingHintIsNamed() {
     var hinted = live
@@ -120,6 +133,8 @@ func anAppearingHintIsNamed() {
     #expect(hint.contains("not followed"))
 }
 
+/// Sets `disableHTTP2` and expects one remark naming the change and saying it
+/// is not followed, and a first sighting to start with `disableHTTP2 true`.
 @Test("A switch off HTTP/2 is named, and named as not followed")
 func anHTTP2SwitchIsNamed() {
     var switched = live
@@ -133,6 +148,8 @@ func anHTTP2SwitchIsNamed() {
     #expect(switched.remarks(since: nil).contains { $0.hasPrefix("disableHTTP2 true") })
 }
 
+/// Adds a missing-hash report of 12 and expects the remark with that count,
+/// and the reverse comparison to remark that the server no longer reports any.
 @Test("Missing hashes are reported by their number, and their going away too")
 func missingHashesAreCounted() {
     var lacking = live
@@ -150,10 +167,10 @@ private func client(root body: String) throws -> CloudClient {
     try clientWithStoredToken([.init(body: body)]).0
 }
 
-// The fields are optional because they are: three of them have never been sent,
-// and some accounts answer `v3` with the two we act on and nothing else. A
-// decoder that required any of them would refuse the pointer — which is the
-// library, for a field nobody reads.
+/// Decodes a root of only hash and generation, the live four-field root, and
+/// one with all eight fields, and expects each to decode. The extra fields are
+/// optional because three have never been sent, and requiring any would make
+/// the library refuse a pointer over a field nobody reads.
 @Test("Every shape of the pointer decodes, from the barest to the whole eight")
 func everyPointerShapeDecodes() async throws {
     let bare = try await client(root: #"{"hash":"abc","generation":1}"#).root()
@@ -167,10 +184,12 @@ func everyPointerShapeDecodes() async throws {
 
     // And the shape the protocol notes describe, which nothing has answered
     // with yet.
-    let whole = try await client(root: """
-        {"hash":"abc","generation":3,"schemaVersion":4,"hasMissingHashes":true,\
-        "missingHashes":["aa","bb"],"maxNetworkJobs":6,"deletedImmutableAction":"rollback",\
-        "disableHTTP2":false}
-        """).root()
+    let whole = try await client(
+        root: """
+            {"hash":"abc","generation":3,"schemaVersion":4,"hasMissingHashes":true,\
+            "missingHashes":["aa","bb"],"maxNetworkJobs":6,"deletedImmutableAction":"rollback",\
+            "disableHTTP2":false}
+            """
+    ).root()
     #expect(whole.generation == 3)
 }

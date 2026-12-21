@@ -286,7 +286,7 @@ public struct URLSessionTransport: HTTPTransporting {
             )
             WireLog.receivedFile(
                 response,
-                bytes: (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0,
+                bytes: fileSize(of: file) ?? 0,
                 for: request
             )
             return (file, response)

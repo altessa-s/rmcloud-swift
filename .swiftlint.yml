@@ -8,11 +8,9 @@
 # one, and a linter repeating them at every build teaches nothing that review
 # does not.
 #
-# Every number below was measured against this tree, and every rule that is off
-# is off for a reason given on the spot. Forty-two files of sources and eighteen
-# of tests; twenty-three violations between five rules, all of them named here.
-# The long files are the test suites, and they are long because an unofficial
-# protocol is learned one case at a time.
+# Every rule that is off is off for a reason given on the spot. The long files
+# are the test suites, and they are long because an unofficial protocol is
+# learned one case at a time.
 
 excluded:
   - .build
@@ -37,29 +35,18 @@ disabled_rules:
   # rather than by concerns, because that is how a reverse-engineered protocol is
   # learned. Split at a line count they would become files named after nothing.
   - file_length
-  # One function, and the setup is the test: `TransportServerTests.swift:425`
-  # stands up a server, drives a full exchange through it and takes it down
-  # again, in 54 lines against a ceiling of 50.
-  - function_body_length
   # Five places, all the same shape: a response body turned into text for a log
   # line or an error's detail. The rule prefers the failable initializer; here the
   # total one is wanted — bytes that are not valid UTF-8 still have to produce
   # something a person can read, and `nil` would drop the one clue a protocol
   # trace was opened for.
   - optional_data_string_conversion
-  # One function: `CloudError.==`, complexity 15 against 10. It is a `switch`
-  # with one branch per case of a seventeen-case enum, spelled out because the
-  # synthesised witness is absent from a binary framework's symbol table (see
-  # the comment above it). The branches are the enum's rather than the
-  # function's, and there is no shorter way to compare two payloads.
-  - cyclomatic_complexity
 
-# The rest of the size-and-complexity family stays on, at its defaults, and every
-# rule in it is at zero: `type_body_length`, `nesting` and
-# `function_parameter_count`. Three of the six are off and three are not, which
-# is the honest split: the sources trip one of the six, and that one is named
-# above. Nothing in the client, the parser or the token exchange is near a
-# ceiling, so the first one to fire there is new work and is looked at.
+# The rest of the size-and-complexity family stays on: `type_body_length`,
+# `nesting` and `function_parameter_count` at their defaults, and
+# `function_body_length` and `cyclomatic_complexity` at the thresholds the
+# sibling packages share, set at the end of this file. Only `file_length` is
+# off. The first one to fire is new work and is looked at.
 
 opt_in_rules:
   # Rules that are off by default and earn their place here: each one names a
@@ -98,11 +85,9 @@ opt_in_rules:
 # Prose is exempt — the long explanations above declarations are the point of this
 # package, and wrapping them to a column would only make them worse. What is left
 # is code, and code at 240 columns is not read, it is scrolled past. The ceiling
-# is 150: the longest line in the tree today is 137 columns, an index fixture
-# spelled out in one line, so the number is a bound on what may be added rather
-# than a description of what is there.
+# is 120, the column `.swift-format` wraps at, so the two tools agree.
 line_length:
-  warning: 150
+  warning: 120
   ignores_urls: true
   ignores_comments: true
   ignores_interpolated_strings: true
@@ -119,3 +104,15 @@ identifier_name:
 # four a tuple stops being readable and wants a name.
 large_tuple:
   warning: 3
+
+# Shared with the sibling packages. `CloudError.==` is a `switch` with one
+# branch per case, spelled out because the synthesised witness is absent from a
+# binary framework's symbol table; at complexity 15 it is under these numbers,
+# which are set for functions that do one thing at length.
+function_body_length:
+  warning: 100
+  error: 200
+
+cyclomatic_complexity:
+  warning: 20
+  error: 40

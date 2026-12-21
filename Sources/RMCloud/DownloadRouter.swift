@@ -67,17 +67,42 @@ final class DownloadRouter: NSObject, URLSessionDownloadDelegate, Sendable {
             try await withCheckedThrowingContinuation { continuation in
                 // Filed before the task is started, so that no report can
                 // arrive before there is anybody to hand it to.
-                register(task.taskIdentifier, ceiling: ceiling, onProgress: onProgress, outcome: continuation)
-                task.resume()
+                if register(task.taskIdentifier, ceiling: ceiling, onProgress: onProgress, outcome: continuation) {
+                    task.resume()
+                } else {
+                    // Resumed here and not by the delegate: the
+                    // `didCompleteWithError` (-999) that the cancel brings can
+                    // arrive before a waiter would be filed, or find none, so
+                    // the delegate cannot be relied on to deliver it.
+                    task.cancel()
+                    continuation.resume(throwing: URLError(.cancelled))
+                }
             }
         } onCancel: {
-            task.cancel()
+            if waiting.withLock({ $0[task.taskIdentifier] != nil }) { task.cancel() }
         }
     }
 
-    /// Record a download so the delegate callbacks can find it.
-    func register(_ task: Int, ceiling: DownloadCeiling, onProgress: @escaping TransferProgress, outcome: Outcome) {
-        waiting.withLock { $0[task] = Waiting(ceiling: ceiling, onProgress: onProgress, outcome: outcome) }
+    /// Record a download so the delegate callbacks can find it, and say
+    /// whether it was recorded.
+    ///
+    /// The check for cancellation is made under the same lock as the filing.
+    /// Cancellation can run before registration, and the cancellation handler
+    /// only cancels a task it finds in the table; a task cancelled before it
+    /// was filed is therefore refused here, and its caller fails it itself,
+    /// rather than starting a download nobody will ever stop.
+    func register(
+        _ task: Int,
+        ceiling: DownloadCeiling,
+        onProgress: @escaping TransferProgress,
+        outcome: Outcome
+    ) -> Bool {
+        waiting.withLock { waiters in
+            guard !Task.isCancelled else { return false }
+
+            waiters[task] = Waiting(ceiling: ceiling, onProgress: onProgress, outcome: outcome)
+            return true
+        }
     }
 
     /// Wake one waiter exactly once: success comes from

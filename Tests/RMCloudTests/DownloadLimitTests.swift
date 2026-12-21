@@ -288,8 +288,9 @@ func finalSizeIsCheckedAndLateCompletionIgnored(refuseOnProgress: Bool) async th
 
     await #expect(throws: CloudError.oversizedResponse(bytes: 11, limit: 10)) {
         let _: (URL, HTTPURLResponse) = try await withCheckedThrowingContinuation { continuation in
-            router.register(
+            let registered = router.register(
                 task.taskIdentifier, ceiling: .init(limitBytes: 10), onProgress: { _, _ in }, outcome: continuation)
+            #expect(registered)
 
             if refuseOnProgress {
                 router.urlSession(
@@ -301,4 +302,44 @@ func finalSizeIsCheckedAndLateCompletionIgnored(refuseOnProgress: Bool) async th
         }
     }
     #expect(FileManager.default.fileExists(atPath: location.path))
+}
+
+/// Runs a download from a task that is already cancelled, on a session whose
+/// delegate queue is suspended so that no callback can be delivered. Expects
+/// the run to finish on its own, as `URLError.cancelled`: a task cancelled
+/// before it was registered is refused at registration and failed in place,
+/// because the `didCompleteWithError` its cancel brings can come before a
+/// waiter is filed, or with none, and so cannot be what wakes the caller.
+@Test("A download cancelled before registration needs no delegate callback")
+func aDownloadCancelledBeforeRegistrationFinishesAlone() async throws {
+    let router = DownloadRouter()
+    let queue = OperationQueue()
+    queue.isSuspended = true
+    let session = URLSession(configuration: .ephemeral, delegate: router, delegateQueue: queue)
+
+    defer {
+        queue.isSuspended = false
+        session.invalidateAndCancel()
+    }
+
+    let completed = Mutex(false)
+    let run = Task {
+        withUnsafeCurrentTask { $0?.cancel() }
+
+        defer { completed.withLock { $0 = true } }
+
+        return try await router.run(
+            URLRequest(url: URL.constant("https://example.invalid/file")),
+            ceiling: DownloadCeiling(limitBytes: 8),
+            onProgress: { _, _ in },
+            in: session
+        )
+    }
+    await until("pre-cancellation to finish without a delegate", within: 2) { completed.withLock { $0 } }
+    queue.isSuspended = false
+    await #expect {
+        _ = try await run.value
+    } throws: { error in
+        (error as? URLError)?.code == .cancelled
+    }
 }

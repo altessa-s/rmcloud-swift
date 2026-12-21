@@ -29,16 +29,18 @@ import Testing
 /// The authorization value the test requests carry.
 private let token = "Bearer a-user-token"
 
-/// The request that results from following a redirect from one URL to another.
-private func hop(from: String, to: String) -> URLRequest {
+/// The request that results from following a redirect from one URL to
+/// another, or `nil` when the rule refuses the hop.
+private func hop(from: String, to: String) -> URLRequest? {
     var request = URLRequest(url: URL.constant(to))
     request.setValue(token, forHTTPHeaderField: "Authorization")
     return Redirects.following(request, from: URL.constant(from))
 }
 
-/// Whether the request still carries the authorization token.
-private func carriesToken(_ request: URLRequest) -> Bool {
-    request.value(forHTTPHeaderField: "Authorization") == token
+/// Whether the request still carries the authorization token. A refused hop
+/// (`nil`) carries nothing.
+private func carriesToken(_ request: URLRequest?) -> Bool {
+    request?.value(forHTTPHeaderField: "Authorization") == token
 }
 
 /// Follows redirects within one origin, including an explicit default port
@@ -161,11 +163,52 @@ func aHopFromAnUnknownOriginDropsTheToken() {
 /// Follows a redirect for a request that has no Authorization header and
 /// expects the request returned with the same URL and still no header.
 @Test("A redirect carrying no token is handed on untouched")
-func aRedirectWithoutATokenIsUntouched() {
+func aRedirectWithoutATokenIsUntouched() throws {
     let request = URLRequest(url: URL(string: "https://storage.host/b")!)
-    let following = Redirects.following(request, from: URL(string: "https://sync.host/a")!)
+    let following = try #require(Redirects.following(request, from: URL(string: "https://sync.host/a")!))
     #expect(following.value(forHTTPHeaderField: "Authorization") == nil)
     #expect(following.url == request.url)
+}
+
+/// Follows a hop from HTTPS to plain HTTP, and from WSS to WS, on the same
+/// host and on another one, with and without a token, and expects every one
+/// refused: stripping the header would still put the rest of the request on
+/// the wire in the clear.
+@Test(
+    "A redirect from HTTPS to plain HTTP is refused",
+    arguments: [
+        ("https://sync.host/a", "http://sync.host/b"),
+        ("https://sync.host/a", "http://storage.invalid/b"),
+        ("wss://sync.host/notifications", "ws://sync.host/notifications"),
+        ("wss://sync.host/notifications", "http://sync.host/notifications"),
+    ])
+func aDowngradeIsRefused(from: String, to: String) {
+    #expect(hop(from: from, to: to) == nil)
+    #expect(Redirects.following(URLRequest(url: URL.constant(to)), from: URL.constant(from)) == nil)
+}
+
+/// Follows a 307 that keeps a POST, a PUT or a DELETE, once off the origin and once
+/// inside it, and expects the cross-origin ones refused — the body would go
+/// with them — while the same-origin ones and a cross-origin GET are still
+/// followed.
+@Test("A cross-origin redirect of a request with a body is refused")
+func aCrossOriginPostIsRefused() throws {
+    for method in ["POST", "PUT", "DELETE"] {
+        var away = authorized(URL.constant("https://storage.invalid/upload"))
+        away.httpMethod = method
+        #expect(
+            Redirects.following(away, from: URL.constant("https://sync.host/a")) == nil, "\(method) left the origin")
+
+        var home = authorized(URL.constant("https://sync.host/b"))
+        home.httpMethod = method
+        let followed = try #require(Redirects.following(home, from: URL.constant("https://sync.host/a")))
+        #expect(carriesToken(followed), "\(method) inside the origin lost the token")
+    }
+
+    var get = authorized(URL.constant("https://storage.invalid/blob"))
+    get.httpMethod = "GET"
+    let away = try #require(Redirects.following(get, from: URL.constant("https://sync.host/a")))
+    #expect(!carriesToken(away))
 }
 
 // MARK: - That the rule is reached

@@ -87,22 +87,121 @@ func anUnansweredPingReconnects() async throws {
     #expect(seen.all.filter { $0 == "connected" }.count == 2)
 }
 
-/// Stops a stream after its first ping, waits 60 ms and expects the ping
-/// count not to grow. The keepalive is a task of its own and must not outlive
-/// the stream.
+/// A sleeper for the keepalive whose waits end only when the test says so,
+/// and which reports a wait ended by cancellation. With it a test counts
+/// pings by the waits it releases rather than by how long it slept.
+private final class HeldSleeper: Sleeping {
+    /// What the sleeper has seen, under one lock.
+    private struct State {
+        /// Releases granted that no wait has used yet.
+        var permits = 0
+        /// The waits parked now, by the number each was given on arrival.
+        var parked: [Int: CheckedContinuation<Void, any Error>] = [:]
+        /// How many waits have begun, which also numbers the next one.
+        var started = 0
+        /// How many waits ended because their task was cancelled.
+        var cancelled = 0
+    }
+
+    /// The sleeper's state.
+    private let state = Mutex(State())
+
+    /// How many waits have ended by cancellation.
+    var cancellations: Int { state.withLock { $0.cancelled } }
+
+    /// How many waits the keepalive has begun, parked or not. Two means it
+    /// has pinged once and come back for the next interval.
+    var waitsBegun: Int { state.withLock { $0.started } }
+
+    /// Park until `release()` lets this wait through, or throw
+    /// `CancellationError` when the task is cancelled first. `duration` is
+    /// ignored: the test decides when the interval has passed.
+    func sleep(for duration: Duration) async throws {
+        let id = state.withLock { value in
+            defer { value.started += 1 }
+
+            return value.started
+        }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                let verdict = state.withLock { value -> Bool? in
+                    // Checked under the lock the handler takes too, so a
+                    // cancellation that came first is seen here.
+                    if Task.isCancelled {
+                        value.cancelled += 1
+                        return false
+                    }
+
+                    if value.permits > 0 {
+                        value.permits -= 1
+                        return true
+                    }
+
+                    value.parked[id] = continuation
+                    return nil
+                }
+
+                switch verdict {
+                case true?: continuation.resume()
+                case false?: continuation.resume(throwing: CancellationError())
+                case nil: break
+                }
+            }
+        } onCancel: {
+            let parked = state.withLock { value -> CheckedContinuation<Void, any Error>? in
+                guard let parked = value.parked.removeValue(forKey: id) else { return nil }
+
+                value.cancelled += 1
+                return parked
+            }
+            parked?.resume(throwing: CancellationError())
+        }
+    }
+
+    /// Let one wait through: the oldest parked one, or the next to arrive.
+    func release() {
+        let waiter = state.withLock { value -> CheckedContinuation<Void, any Error>? in
+            guard let first = value.parked.keys.min() else {
+                value.permits += 1
+                return nil
+            }
+
+            return value.parked.removeValue(forKey: first)
+        }
+        waiter?.resume()
+    }
+}
+
+/// Lets the keepalive through exactly one interval, waits until it has come
+/// back for the second, stops the stream, and expects that second wait to
+/// end by cancellation. The keepalive is a task of its own and must not
+/// outlive the stream. The cancelled wait is the real check: the loop leaves
+/// on it, so no later ping can happen. The ping count only confirms that no
+/// extra interval slipped through before the stop. No clock is involved.
 @Test("A stopped stream stops pinging")
 func aStoppedStreamStopsPinging() async throws {
     let sockets = ScriptedSockets([.success([])])
-    let live = try stream(over: sockets, every: .milliseconds(10))
+    let pings = HeldSleeper()
+    let secrets = InMemorySecrets()
+    try secrets.save("device", as: .deviceToken)
+    try secrets.save(liveToken(), as: .userToken)
+    let live = NotificationStream(
+        tokens: TokenProvider(transport: ScriptedTransport([]), secrets: secrets),
+        sockets: sockets,
+        sleeper: RecordingSleeper(),
+        pingSleeper: pings,
+        pingInterval: .seconds(30),
+        onSignal: { _ in }
+    )
 
     await live.start()
-    await until("the first ping") { (sockets.sockets.first?.pingCount ?? 0) >= 1 }
+    pings.release()
+    await until("the keepalive to come back for its second wait") { pings.waitsBegun >= 2 }
     await live.stop()
+    await until("the keepalive's next wait to be cancelled") { pings.cancellations >= 1 }
 
     let socket = try #require(sockets.sockets.first)
-    let after = socket.pingCount
-    try await Task.sleep(for: .milliseconds(60))
-    #expect(socket.pingCount == after, "the keepalive outlived the stream it belonged to")
+    #expect(socket.pingCount == 1, "the keepalive outlived the stream it belonged to")
 }
 
 /// Drops the last reference to a started stream and expects the stream to

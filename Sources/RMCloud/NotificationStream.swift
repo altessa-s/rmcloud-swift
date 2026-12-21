@@ -40,9 +40,27 @@ public actor NotificationStream {
         pingInterval: Duration = .seconds(30),
         onSignal: @escaping @Sendable (NotificationSignal) -> Void
     ) {
+        self.init(
+            resolver: resolver, tokens: tokens, sockets: sockets, sleeper: sleeper,
+            pingSleeper: SystemSleeper(), pingInterval: pingInterval, onSignal: onSignal
+        )
+    }
+
+    /// Create a stream whose keepalive waits on `pingSleeper` rather than the
+    /// system clock — for a test that counts pings by releasing each wait
+    /// itself instead of outliving an interval.
+    init(
+        resolver: EndpointResolver = .pinned(to: .production),
+        tokens: TokenProvider,
+        sockets: any WebSocketConnecting,
+        sleeper: any Sleeping,
+        pingSleeper: any Sleeping,
+        pingInterval: Duration,
+        onSignal: @escaping @Sendable (NotificationSignal) -> Void
+    ) {
         self.listener = Listener(
             resolver: resolver, tokens: tokens, sockets: sockets, sleeper: sleeper,
-            onSignal: onSignal, pingInterval: pingInterval
+            pingSleeper: pingSleeper, onSignal: onSignal, pingInterval: pingInterval
         )
     }
 
@@ -77,6 +95,9 @@ private struct Listener: Sendable {
     let sockets: any WebSocketConnecting
     /// Waits between reconnection attempts.
     let sleeper: any Sleeping
+    /// Waits out `pingInterval` between keepalive pings: the system clock,
+    /// except in a test that releases each wait itself.
+    let pingSleeper: any Sleeping
     /// Receives each signal read from the socket.
     let onSignal: @Sendable (NotificationSignal) -> Void
 
@@ -221,14 +242,15 @@ private struct Listener: Sendable {
     /// one, so without this push simply stops and the library goes back to
     /// being polled on its interval, late but not wrong.
     ///
-    /// `Task.sleep` rather than the injected sleeper. That one is the retry
-    /// backoff's, faked to return at once, and a keepalive on it would ping in
-    /// a loop as fast as the socket could answer. A test that wants this reach
-    /// names a short interval and waits for it.
+    /// `pingSleeper` rather than `sleeper`. That one is the retry backoff's,
+    /// faked to return at once, and a keepalive on it would ping in a loop as
+    /// fast as the socket could answer. A test that wants this reach either
+    /// names a short interval and waits for it, or hands in a sleeper of its
+    /// own and lets each wait end when it chooses.
     private func keepAlive(_ socket: any WebSocketReceiving) async {
         while !Task.isCancelled {
             do {
-                try await Task.sleep(for: pingInterval)
+                try await pingSleeper.sleep(for: pingInterval)
                 try await socket.ping()
             } catch is CancellationError {
                 return

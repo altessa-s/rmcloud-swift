@@ -57,7 +57,7 @@ func delayGrows() {
     // 0.1 × 3 comes out as 0.30000000000000004. The randomness is pinned to
     // zero — the formula is under test here, not the spread.
     func isClose(_ duration: Duration, _ expected: Double) -> Bool {
-        abs(duration.seconds - expected) < 0.001
+        abs(duration.rmSeconds - expected) < 0.001
     }
     func delay(_ attempt: Int) -> Duration {
         policy.delay(beforeAttempt: attempt, retryAfter: nil, random: { _ in 0 })
@@ -76,10 +76,10 @@ func delayCarriesJitter() {
     let policy = RetryPolicy(baseDelay: .seconds(1), jitter: 0.2)
 
     // The edges of the spread stay within ±jitter of the formula.
-    #expect(policy.delay(beforeAttempt: 2, retryAfter: nil, random: \.lowerBound).seconds == 0.8)
-    #expect(policy.delay(beforeAttempt: 2, retryAfter: nil, random: \.upperBound).seconds == 1.2)
+    #expect(policy.delay(beforeAttempt: 2, retryAfter: nil, random: \.lowerBound).rmSeconds == 0.8)
+    #expect(policy.delay(beforeAttempt: 2, retryAfter: nil, random: \.upperBound).rmSeconds == 1.2)
     // The server's own Retry-After is not second-guessed.
-    #expect(policy.delay(beforeAttempt: 2, retryAfter: 5, random: \.upperBound).seconds == 5)
+    #expect(policy.delay(beforeAttempt: 2, retryAfter: 5, random: \.upperBound).rmSeconds == 5)
 }
 
 /// Expects a Retry-After of 7 seconds to be used as given and one of an hour
@@ -87,8 +87,8 @@ func delayCarriesJitter() {
 @Test("Retry-After beats the formula but stays under the cap")
 func honoursRetryAfterWithCeiling() {
     let policy = RetryPolicy(maxDelay: .seconds(20))
-    #expect(policy.delay(beforeAttempt: 2, retryAfter: 7).seconds == 7)
-    #expect(policy.delay(beforeAttempt: 2, retryAfter: 3600).seconds == 20, "an hour of waiting would stall syncing")
+    #expect(policy.delay(beforeAttempt: 2, retryAfter: 7).rmSeconds == 7)
+    #expect(policy.delay(beforeAttempt: 2, retryAfter: 3600).rmSeconds == 20, "an hour of waiting would stall syncing")
 }
 
 // MARK: - Execution
@@ -193,4 +193,13 @@ func platformErrorEquality() {
     let error = CloudError.unsupportedOnThisPlatform("socket")
     #expect(error == .unsupportedOnThisPlatform("socket"))
     #expect(error != .unsupportedOnThisPlatform("other"))
+}
+
+/// Asks for the delay after a `Retry-After: 0` and expects none at all: an
+/// explicit zero is the server saying the request may go again now, not a
+/// header to be ignored in favour of the formula. SNCloud reads it the same
+/// way.
+@Test("Retry-After zero schedules an immediate retry")
+func retryAfterZeroIsImmediate() {
+    #expect(RetryPolicy.default.delay(beforeAttempt: 2, retryAfter: 0, random: \.upperBound) == .zero)
 }

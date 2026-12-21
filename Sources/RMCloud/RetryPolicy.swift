@@ -94,7 +94,9 @@ public struct RetryPolicy: Sendable {
 
     /// The delay before attempt number `attempt` (numbered from 1). The
     /// server's `Retry-After` outranks our formula — and gets no jitter: the
-    /// server named the time itself — but is under the ceiling too.
+    /// server named the time itself — but is under the ceiling too. The
+    /// arithmetic is the same as `SNRetryPolicy.delay` in SNCloud, and should
+    /// stay so.
     ///
     /// `random` is a parameter for the tests' sake: delays with real
     /// randomness in them cannot be compared to exact values.
@@ -103,31 +105,46 @@ public struct RetryPolicy: Sendable {
         retryAfter: TimeInterval?,
         random: (ClosedRange<Double>) -> Double = { .random(in: $0) }
     ) -> Duration {
-        // Compare in seconds first. A server delay can exceed Duration's range.
-        func capped(_ seconds: Double) -> Duration {
-            seconds >= maxDelay.seconds ? maxDelay : .seconds(seconds)
+        // Clamped as numbers, before any becomes a `Duration`: the header is
+        // the server's to write, and `.seconds(_:)` traps on an infinite, NaN
+        // or enormous value instead of saturating. A negative or NaN
+        // multiplier or jitter counts as zero for the same reason: a policy is
+        // the caller's to build, and nothing it holds may make a delay
+        // negative or unrepresentable.
+        guard maxDelay > .zero else { return .zero }
+
+        let ceiling = maxDelay.rmSeconds
+        func bounded(_ seconds: Double) -> Duration {
+            seconds >= ceiling ? maxDelay : .seconds(max(0, seconds))
         }
 
-        if let retryAfter, retryAfter > 0 { return capped(retryAfter) }
+        // An explicit zero is the server saying "now", and is honoured; only
+        // a missing, unreadable or negative value leaves it to the formula.
+        if let retryAfter, retryAfter >= 0 {
+            return bounded(retryAfter)
+        }
+
+        guard baseDelay > .zero else { return .zero }
 
         let exponent = max(2, attempt) - 2
-        let seconds = max(0, baseDelay.seconds) * pow(max(0, multiplier), Double(exponent))
-
-        guard seconds.isFinite else { return maxDelay }
-
+        let seconds = max(0, min(baseDelay.rmSeconds * pow(max(0, multiplier), Double(exponent)), ceiling))
         let spread = seconds * max(0, jitter)
 
-        // Double.random also needs the distance between its bounds to be finite.
-        guard (spread * 2).isFinite else { return maxDelay }
+        // Random sampling requires a finite width even for a caller-supplied policy.
+        guard (spread * 2).isFinite else { return bounded(seconds) }
 
-        return capped(max(0, seconds + random(-spread...spread)))
+        let delay = seconds + random(-spread...spread)
+        return delay.isFinite ? bounded(delay) : maxDelay
     }
 }
 
-/// Conversion helpers for delay arithmetic.
+/// Duration arithmetic for the retry delays.
 extension Duration {
-    /// Seconds as a number — for delay arithmetic and comparisons in tests.
-    public var seconds: Double {
+    /// Seconds as a number, for delay arithmetic and comparisons in tests.
+    /// Internal and prefixed: a public `seconds` on a standard type collides
+    /// with the same extension in any other module a client imports, which
+    /// is why `SNCloud` spells its own `snSeconds`.
+    var rmSeconds: Double {
         Double(components.seconds) + Double(components.attoseconds) / 1e18
     }
 }

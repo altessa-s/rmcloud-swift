@@ -377,7 +377,16 @@ public actor TokenProvider {
         // Whose token this is about to be. Checked again once the answer is
         // back: see `registrationSession`.
         let session = registrationSession
+        let token = try await requestUserToken(using: deviceToken)
+        try confirmStillRegistered(session, deviceToken: deviceToken)
+        adopt(token)
+        Log.cloud.debug("got user token \(token, .secret)")
+        return token
+    }
 
+    /// Exchange `deviceToken` for a user token on the wire and return the
+    /// token the answer carries.
+    private func requestUserToken(using deviceToken: String) async throws -> String {
         var request = ProtocolRequest.to(endpoints.newUserToken, method: "POST")
         request.setValue("Bearer \(deviceToken)", forHTTPHeaderField: "Authorization")
         request.httpBody = Data()
@@ -387,8 +396,14 @@ public actor TokenProvider {
         // same device token refuses before a tablet is paired to the account
         // and succeeds once one is.
         let data = try await send(request, badRequestAs: .accountWithoutTablet)
-        let token = try Self.token(in: data, called: "user token")
+        return try Self.token(in: data, called: "user token")
+    }
 
+    /// Throw `notRegistered` unless the registration the exchange started
+    /// under, `session`, is still current here and `deviceToken` is still the
+    /// one in the store: a token bought for an account that has since gone is
+    /// neither kept nor handed out.
+    private func confirmStillRegistered(_ session: Int, deviceToken: String) throws {
         guard session == registrationSession else {
             // The device was forgotten, or another one registered, while this
             // exchange was in the air. The token is good and belongs to nobody
@@ -413,7 +428,12 @@ public actor TokenProvider {
             Log.cloud.info("user token arrived after the account left the Keychain: dropping it")
             throw CloudError.notRegistered
         }
+    }
 
+    /// Make a freshly bought `token` the one in use: note the clock skew it
+    /// shows, cache it, forget the last refusal, and keep it in the store
+    /// while it has life left.
+    private func adopt(_ token: String) {
         // The skew first, so the expiry cached next is already on our clock.
         noteClockSkew(of: token)
         cache(token)
@@ -443,9 +463,6 @@ public actor TokenProvider {
                 "the user token could not be kept in the store: \(String(describing: error), .public)"
             )
         }
-
-        Log.cloud.debug("got user token \(token, .secret)")
-        return token
     }
 
     /// One request to the auth host, sent and checked under the client's own

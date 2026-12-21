@@ -57,27 +57,15 @@
                             cancellation.install(channel)
                             return channel.eventLoop.makeCompletedFuture {
                                 if tls {
-                                    let context = try NIOSSLContext(configuration: .makeClientConfiguration())
-                                    // IP literals cannot appear in SNI; NIOSSL verifies the peer IP in that case.
-                                    let serverName =
-                                        (try? SocketAddress(ipAddress: host, port: port)) == nil ? host : nil
-                                    let handler = try NIOSSLClientHandler(context: context, serverHostname: serverName)
-                                    try channel.pipeline.syncOperations.addHandler(handler)
+                                    try channel.pipeline.syncOperations.addHandler(
+                                        Self.makeTLSHandler(host: host, port: port))
                                 }
 
-                                let key = Data((0..<16).map { _ in UInt8.random(in: .min ... .max) })
-                                    .base64EncodedString()
-                                let upgrader = NIOWebSocketClientUpgrader(
-                                    requestKey: key,
-                                    maxFrameSize: URLSessionWebSocket.frameLimit,
-                                    automaticErrorHandling: true
-                                ) { channel, _ in
-                                    channel.pipeline.addHandler(frames).flatMap {
-                                        channel.pipeline.removeHandler(handshake)
-                                    }.map { handshake.succeed() }
-                                }
                                 try channel.pipeline.syncOperations.addHTTPClientHandlers(
-                                    withClientUpgrade: (upgraders: [upgrader], completionHandler: { _ in })
+                                    withClientUpgrade: (
+                                        upgraders: [Self.makeUpgrader(frames: frames, handshake: handshake)],
+                                        completionHandler: { _ in }
+                                    )
                                 )
                                 try channel.pipeline.syncOperations.addHandler(handshake)
                             }
@@ -99,27 +87,60 @@
                 } catch {
                     loop.execute { handshake.fail(error) }
                     cancellation.cancel()
-
-                    if Task.isCancelled { throw CancellationError() }
-
-                    if let error = error as? URLError { throw transportFailure(error) }
-
-                    // Already named by the handshake — an HTTP refusal carries its
-                    // status, and that is information the caller acts on.
-                    if error is CloudError { throw error }
-
-                    if error is CancellationError { throw error }
-
-                    // A refused socket or a failed TLS handshake arrives as
-                    // neither a `URLError` nor a `CloudError`, and every caller of
-                    // this package knows one name for "the wire did not carry it".
-                    throw CloudError.transport(code: (error as NSError).code)
+                    throw Self.connectionFailure(error)
                 }
             } onCancel: {
                 cancellation.cancel()
             }
         }
 
+        /// The TLS handler for a `wss` connection to `host` on `port`, with
+        /// the system's trust roots.
+        ///
+        /// An IP literal cannot appear in SNI, so none is sent for one; NIOSSL
+        /// then verifies the peer's address against the certificate instead.
+        private static func makeTLSHandler(host: String, port: Int) throws -> NIOSSLClientHandler {
+            let context = try NIOSSLContext(configuration: .makeClientConfiguration())
+            let serverName = (try? SocketAddress(ipAddress: host, port: port)) == nil ? host : nil
+            return try NIOSSLClientHandler(context: context, serverHostname: serverName)
+        }
+
+        /// The upgrader that turns the HTTP connection into a web socket: a
+        /// fresh random key, frames capped at `URLSessionWebSocket.frameLimit`,
+        /// and, once the server agrees, `frames` put in the pipeline and
+        /// `handshake` taken out of it and told the upgrade succeeded.
+        private static func makeUpgrader(frames: Frames, handshake: UpgradeResponse) -> NIOWebSocketClientUpgrader {
+            let key = Data((0..<16).map { _ in UInt8.random(in: .min ... .max) }).base64EncodedString()
+            return NIOWebSocketClientUpgrader(
+                requestKey: key,
+                maxFrameSize: URLSessionWebSocket.frameLimit,
+                automaticErrorHandling: true
+            ) { channel, _ in
+                channel.pipeline.addHandler(frames).flatMap {
+                    channel.pipeline.removeHandler(handshake)
+                }.map { handshake.succeed() }
+            }
+        }
+
+        /// The error `connect` throws for `error`, in the names this
+        /// package's callers know.
+        ///
+        /// A cancelled task always gets `CancellationError`, whatever the wire
+        /// said meanwhile. A `URLError` is named as a transport failure. A
+        /// `CloudError` is already named by the handshake — an HTTP refusal
+        /// carries its status, which the caller acts on — and passes as it is.
+        /// Anything else, a refused socket or a failed TLS handshake, becomes
+        /// `CloudError.transport`: every caller knows one name for "the wire
+        /// did not carry it".
+        private static func connectionFailure(_ error: any Error) -> any Error {
+            if Task.isCancelled { return CancellationError() }
+
+            if let error = error as? URLError { return transportFailure(error) }
+
+            if error is CloudError || error is CancellationError { return error }
+
+            return CloudError.transport(code: (error as NSError).code)
+        }
     }
 
     /// Lets a cancelled task close a channel that is still being opened.
@@ -338,90 +359,128 @@
             let frame = unwrapInboundIn(data)
             var payload = frame.unmaskedData
 
-            // No extensions were negotiated, and a server must never mask its frames.
-            guard frame.maskKey == nil, !frame.rsv1, !frame.rsv2, !frame.rsv3 else {
+            guard Self.isWellFormed(frame, payload: payload) else {
                 reject(context)
                 return
             }
 
-            if frame.opcode == .ping || frame.opcode == .pong || frame.opcode == .connectionClose {
-                guard frame.fin, payload.readableBytes <= 125 else {
-                    reject(context)
-                    return
-                }
-            }
-
             switch frame.opcode {
             case .pong:
-                if let key = payload.readString(length: payload.readableBytes),
-                    let (promise, timer) = pings.removeValue(forKey: key)
-                {
-                    timer.cancel()
-                    promise.succeed(())
-                }
+                settlePing(payload.readString(length: payload.readableBytes))
             case .ping:
                 context.writeAndFlush(
                     wrapOutboundOut(WebSocketFrame(fin: true, opcode: .pong, maskKey: .random(), data: payload)),
                     promise: nil)
             case .connectionClose:
-                fail(URLError(.networkConnectionLost))
-                let channel = context.channel
-                let reply = WebSocketFrame(fin: true, opcode: .connectionClose, maskKey: .random(), data: payload)
-                context.writeAndFlush(wrapOutboundOut(reply)).whenComplete { _ in
-                    channel.close(promise: nil)
-                }
+                answerClose(context, payload: payload)
             case .text, .binary, .continuation:
-                if frame.opcode != .continuation {
-                    guard fragmentedOpcode == nil else {
-                        reject(context)
-                        return
-                    }
-
-                    fragmentedOpcode = frame.opcode
-                } else if fragmentedOpcode == nil {
+                switch assemble(frame, payload: payload) {
+                case .incomplete:
+                    break
+                case .complete(let message):
+                    deliver(message, context: context)
+                case .invalid:
                     reject(context)
-                    return
-                }
-
-                guard fragments.count + payload.readableBytes <= URLSessionWebSocket.frameLimit else {
-                    reject(context)
-                    return
-                }
-
-                fragments.append(contentsOf: payload.readableBytesView)
-
-                guard frame.fin else { return }
-
-                let message: NotificationFrame
-
-                if fragmentedOpcode == .text {
-                    guard let text = String(data: fragments, encoding: .utf8) else {
-                        reject(context)
-                        return
-                    }
-
-                    message = .text(text)
-                } else {
-                    message = .binary(fragments)
-                }
-
-                fragments = Data()
-                fragmentedOpcode = nil
-
-                if !readers.isEmpty {
-                    readers.removeFirst().succeed(message)
-                } else {
-                    // A peer must not allocate unbounded memory while the consumer is busy.
-                    guard queued.count < 1024, queuedBytes + message.byteCount <= URLSessionWebSocket.frameLimit else {
-                        reject(context)
-                        return
-                    }
-
-                    queued.append(message)
-                    queuedBytes += message.byteCount
                 }
             default: reject(context)
             }
+        }
+
+        /// Whether `frame` keeps the rules this client depends on before its
+        /// opcode is looked at: unmasked, no reserved bits (no extensions were
+        /// negotiated), and, for a control frame, final and at most 125 bytes.
+        private static func isWellFormed(_ frame: WebSocketFrame, payload: ByteBuffer) -> Bool {
+            guard frame.maskKey == nil, !frame.rsv1, !frame.rsv2, !frame.rsv3 else { return false }
+
+            guard [.ping, .pong, .connectionClose].contains(frame.opcode) else { return true }
+
+            return frame.fin && payload.readableBytes <= 125
+        }
+
+        /// Complete the ping whose payload was `key`, if one is waiting; a
+        /// pong nobody asked for is ignored.
+        private func settlePing(_ key: String?) {
+            guard let key, let (promise, timer) = pings.removeValue(forKey: key) else { return }
+
+            timer.cancel()
+            promise.succeed(())
+        }
+
+        /// The server is closing: fail every waiter, echo the close frame with
+        /// its `payload`, and close the channel once the echo has gone.
+        private func answerClose(_ context: ChannelHandlerContext, payload: ByteBuffer) {
+            fail(URLError(.networkConnectionLost))
+            let channel = context.channel
+            let reply = WebSocketFrame(fin: true, opcode: .connectionClose, maskKey: .random(), data: payload)
+            context.writeAndFlush(wrapOutboundOut(reply)).whenComplete { _ in
+                channel.close(promise: nil)
+            }
+        }
+
+        /// What one data frame did to the message being put together.
+        private enum Assembly {
+            /// More fragments are to come.
+            case incomplete
+            /// The final fragment arrived and this is the whole message.
+            case complete(NotificationFrame)
+            /// The frame broke the protocol and the connection must end.
+            case invalid
+        }
+
+        /// Add a text, binary or continuation frame to the message being
+        /// assembled and say whether it is now whole.
+        ///
+        /// A new message may not start inside another, a continuation needs one
+        /// to continue, the whole may not pass `URLSessionWebSocket.frameLimit`,
+        /// and a text message must be UTF-8.
+        private func assemble(_ frame: WebSocketFrame, payload: ByteBuffer) -> Assembly {
+            if frame.opcode != .continuation {
+                guard fragmentedOpcode == nil else { return .invalid }
+
+                fragmentedOpcode = frame.opcode
+            } else if fragmentedOpcode == nil {
+                return .invalid
+            }
+
+            guard fragments.count + payload.readableBytes <= URLSessionWebSocket.frameLimit else { return .invalid }
+
+            fragments.append(contentsOf: payload.readableBytesView)
+
+            guard frame.fin else { return .incomplete }
+
+            let message: NotificationFrame
+
+            if fragmentedOpcode == .text {
+                guard let text = String(data: fragments, encoding: .utf8) else { return .invalid }
+
+                message = .text(text)
+            } else {
+                message = .binary(fragments)
+            }
+
+            fragments = Data()
+            fragmentedOpcode = nil
+            return .complete(message)
+        }
+
+        /// Hand a whole message to the first waiting reader, or queue it
+        /// while the queue stays within 1024 messages and
+        /// `URLSessionWebSocket.frameLimit` bytes; past that the connection is
+        /// rejected, since a peer must not allocate unbounded memory while the
+        /// consumer is busy.
+        private func deliver(_ message: NotificationFrame, context: ChannelHandlerContext) {
+            if !readers.isEmpty {
+                readers.removeFirst().succeed(message)
+                return
+            }
+
+            guard queued.count < 1024, queuedBytes + message.byteCount <= URLSessionWebSocket.frameLimit else {
+                reject(context)
+                return
+            }
+
+            queued.append(message)
+            queuedBytes += message.byteCount
         }
 
         /// End the connection with `error`, failing every waiting caller and pending ping.

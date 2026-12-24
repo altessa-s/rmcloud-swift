@@ -73,7 +73,7 @@ consumer's exhaustive `switch` over `CloudError` must break its build when a cas
 ```swift
 dependencies: [
     .package(path: "../rmcloud-swift"),
-    // or .package(url: "…/rmcloud-swift.git", from: "0.14.2")
+    // or .package(url: "…/rmcloud-swift.git", from: "0.15.0")
 ],
 targets: [
     .target(

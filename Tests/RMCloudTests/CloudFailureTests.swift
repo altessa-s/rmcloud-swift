@@ -3,12 +3,14 @@
 // found in the LICENSE file.
 
 import Foundation
-#if canImport(FoundationNetworking)
-import FoundationNetworking
-#endif
-@testable import RMCloud
 import Synchronization
 import Testing
+
+@testable import RMCloud
+
+#if canImport(FoundationNetworking)
+    import FoundationNetworking
+#endif
 
 // What happens when the cloud says no.
 //
@@ -18,8 +20,8 @@ import Testing
 // lost a line on the way, a quarter-gigabyte left in the temporary directory,
 // a socket that will not come up.
 
-/// A synthetic JWT. Only the middle is ever parsed; the header and the
-/// signature are decoration. Real tokens never appear in tests.
+/// A synthetic JWT whose only claim is `exp`, set to `seconds`. Only the middle is ever parsed;
+/// the header and the signature are decoration. Real tokens never appear in tests.
 private func token(expiringAt seconds: Int) -> String {
     syntheticToken(claims: #"{"exp": \#(seconds)}"#)
 }
@@ -32,24 +34,26 @@ private func blob(_ text: String) -> (body: String, hash: String) {
 
 // MARK: - A token the server has taken back
 
-// A revoked token is still perfectly fresh by its own `exp`, and the store
-// outlives the process. Dropping only the actor's copy meant the retry read
-// the same token back out of the Keychain and sent it again — the second 401
-// went uncaught, and nothing mended the account until the token expired on its
-// own, hours later.
+/// Answers a blob read with 401, then a token exchange, then the blob, and expects three requests,
+/// the retry sent with the replacement bearer and the replacement saved in the store.
+///
+/// A revoked token is still perfectly fresh by its own `exp`, and the store outlives the process.
+/// Dropping only the actor's copy meant the retry read the same token back out of the Keychain and
+/// sent it again: the second 401 went uncaught, and nothing mended the account until the token
+/// expired on its own, hours later.
 @Test("A refused token is not fetched straight back out of the store")
 func aRefusedTokenIsNotReadBackFromTheStore() async throws {
     let secrets = InMemorySecrets()
     try secrets.save("device", as: .deviceToken)
-    let refused = token(expiringAt: 4_102_444_800)      // 2100
+    let refused = token(expiringAt: 4_102_444_800)  // 2100
     try secrets.save(refused, as: .userToken)
     let replacement = token(expiringAt: 4_102_444_801)
 
     let payload = "the document"
     let transport = ScriptedTransport([
-        .init(status: 401),                              // the read, with the stored token
-        .init(body: replacement),                        // the exchange it forces
-        .init(body: payload),                            // the read again
+        .init(status: 401),  // the read, with the stored token
+        .init(body: replacement),  // the exchange it forces
+        .init(body: payload),  // the read again
     ])
     let client = CloudClient(
         transport: transport,
@@ -66,10 +70,13 @@ func aRefusedTokenIsNotReadBackFromTheStore() async throws {
     #expect(try secrets.secret(.userToken) == replacement)
 }
 
-// The other half of the same rule: a token another process bought while we
-// were being refused has to survive. Marking the value rather than deleting
-// the record is what keeps it — several processes share this Keychain group,
-// and a blind delete costs whichever of them was innocent a needless exchange.
+/// Invalidates the stored user token, then lets another process save a new one, and expects
+/// `userToken()` to return the new one without any exchange.
+///
+/// The other half of the same rule: a token another process bought while we were being refused has
+/// to survive. Marking the value rather than deleting the record is what keeps it. Several
+/// processes share this Keychain group, and a blind delete costs whichever of them was innocent a
+/// needless exchange.
 @Test("Invalidating remembers which token was refused, not that there was one")
 func invalidatingSparesATokenBoughtElsewhere() async throws {
     let secrets = InMemorySecrets()
@@ -90,14 +97,15 @@ func invalidatingSparesATokenBoughtElsewhere() async throws {
     #expect(transport.requests.isEmpty, "a good token in the store still cost an exchange")
 }
 
-// The other other half: a refusal names the token it was refused for. This
-// actor is reentrant and `LibraryLoader` runs its requests side by side, so an
-// expired token is refused on several at once — and the second refusal gets
-// back after the first has already bought the replacement. Told only "drop
-// what you have", it dropped that replacement and marked it rejected, so the
-// next call read the fresh token out of the store, recognised it as the
-// refused one and bought a third: the method that exists to spare an exchange
-// causing one, which is how a recovery earns a 429.
+/// Buys a replacement after a first invalidation of the old token, then invalidates the old token
+/// again, and expects the replacement to be returned and only one exchange to have been made.
+///
+/// A refusal names the token it was refused for. This actor is reentrant and `LibraryLoader` runs
+/// its requests side by side, so an expired token is refused on several at once, and the second
+/// refusal gets back after the first has already bought the replacement. Told only "drop what you
+/// have", it dropped that replacement and marked it rejected, so the next call read the fresh token
+/// out of the store, recognised it as the refused one and bought a third: the method that exists to
+/// spare an exchange causing one, which is how a recovery earns a 429.
 @Test("A refusal about an old token does not discard the one bought since")
 func aLateRefusalSparesTheReplacement() async throws {
     let secrets = InMemorySecrets()
@@ -122,13 +130,16 @@ func aLateRefusalSparesTheReplacement() async throws {
     #expect(transport.requests.count == 1, "the late refusal cost a second exchange")
 }
 
+/// Invalidates the old token, then the newer one bought after it, then the old one again, and
+/// expects `userToken()` to buy a third token instead of reinstating either rejected one.
 @Test("A late 401 cannot reinstate a newer token that was also refused")
 func lateRefusalKeepsNewerRejection() async throws {
     let old = token(expiringAt: 4_102_444_800)
     let newer = token(expiringAt: 4_102_444_801)
     let fresh = token(expiringAt: 4_102_444_802)
     let secrets = InMemorySecrets([.deviceToken: "device", .userToken: old])
-    let tokens = TokenProvider(transport: ScriptedTransport([.init(body: newer), .init(body: fresh)]), secrets: secrets)
+    let tokens = TokenProvider(
+        transport: ScriptedTransport([.init(body: newer), .init(body: fresh)]), secrets: secrets)
 
     #expect(try await tokens.userToken() == old)
     await tokens.invalidateUserToken(old)
@@ -138,10 +149,12 @@ func lateRefusalKeepsNewerRejection() async throws {
     #expect(try await tokens.userToken() == fresh)
 }
 
-// A fast path answering from `cachedAt` alone would mean twenty hours from
-// whenever the token entered memory, whatever the token itself said. A token
-// inherited from the store with six minutes left would therefore be good for twenty
-// hours — every request after the sixth minute a 401.
+/// Loads a stored token that expires ten minutes after the epoch, then moves the clock to 500
+/// seconds, and expects a replacement to be bought instead of the held token handed out again.
+///
+/// A fast path answering from `cachedAt` alone would mean twenty hours from whenever the token
+/// entered memory, whatever the token itself said. A token inherited from the store with six
+/// minutes left would therefore be good for twenty hours, every request after the sixth minute a 401.
 @Test("A token in memory is judged by its own expiry, not by how long we have held it")
 func theMemoryCacheHonoursTheTokenExpiry() async throws {
     let secrets = InMemorySecrets()
@@ -167,7 +180,11 @@ func theMemoryCacheHonoursTheTokenExpiry() async throws {
 
 // MARK: - A walk that must not finish quietly
 
-// The line the walk draws, in one place and without a network.
+/// Checks `isDocumentLocal` on the errors a walk meets, and expects a malformed index, an unknown
+/// schema, a hash mismatch, a missing hash and HTTP 404 to be skippable, and transport failures,
+/// rate limiting, 401 and HTTP 5xx not to be.
+///
+/// This is the line the walk draws, in one place and without a network.
 @Test("Only a document's own faults are skippable")
 func onlyDocumentFaultsAreSkippable() {
     #expect(CloudError.malformedIndex(line: "x", reason: "y").isDocumentLocal)
@@ -186,10 +203,12 @@ func onlyDocumentFaultsAreSkippable() {
 
 // MARK: - An index that lost a line
 
-// Dropping the v4 count line on sight, checked only for being there
-// at all, loses an index's first real record —
-// silently, and in `.editing` for good: the writer re-serialises the list it
-// parses and puts it back, so the record vanishes from the cloud.
+/// Parses a v4 index with no count line and expects an error, then the same records with the
+/// count line and expects both entries.
+///
+/// Dropping the v4 count line on sight, checked only for being there at all, loses an index's first
+/// real record silently, and in `.editing` for good: the writer re-serialises the list it parses
+/// and puts it back, so the record vanishes from the cloud.
 @Test("A v4 index with no count line is refused, not quietly shortened")
 func aV4IndexWithoutItsCountLineIsRefused() {
     let missing = """
@@ -212,12 +231,15 @@ func aV4IndexWithoutItsCountLineIsRefused() {
     #expect(index?.entries.map(\.documentID) == ["doc-1", "doc-2"])
 }
 
-// The count itself stays advisory: losing the whole library over a number that
-// disagrees is worse than showing the library as it is. What changed is that
-// the disagreement is noticed at all — it goes to the log.
+/// Parses a v4 index whose count line says 7 over a single entry, and expects the entry kept.
+///
+/// The count itself stays advisory: losing the whole library over a number that disagrees is worse
+/// than showing the library as it is. What changed is that the disagreement is noticed at all, in
+/// the log.
 @Test("A count that disagrees is still not fatal")
 func aDisagreeingCountIsNotFatal() throws {
-    let index = try IndexParser.parse("""
+    let index = try IndexParser.parse(
+        """
         4
         0:.:7:200
         aa:80000000:doc-1:1:100
@@ -226,7 +248,10 @@ func aDisagreeingCountIsNotFatal() throws {
     #expect(index.entries.count == 1)
 }
 
-// A line of the right shape but impossible contents is not a header.
+/// Parses v4 indexes whose count line has a negative count, a negative size or a type other than
+/// 0, and expects an error each time.
+///
+/// A line of the right shape but impossible contents is not a header.
 @Test("A count line with impossible numbers is not a count line")
 func animpossibleCountIsNotAHeader() {
     #expect(throws: CloudError.self) {
@@ -243,11 +268,13 @@ func animpossibleCountIsNotAHeader() {
 
 // MARK: - A download nobody wants any more
 
-// The file is ours from the moment the download claims it, and nothing sweeps
-// the temporary directory behind us. Hashing fails on cancellation — which the
-// file provider does freely — and only a hash mismatch cleans up after
-// itself; without that, an abandoned original is hundreds of megabytes inside the
-// extension's container.
+/// Cancels `blobFile` before it is awaited, over a transport that writes the download into a
+/// private directory, and expects an error and an empty directory.
+///
+/// The file is ours from the moment the download claims it, and nothing sweeps the temporary
+/// directory behind us. Hashing fails on cancellation, which the file provider does freely, and
+/// only a hash mismatch cleans up after itself; without that, an abandoned original is hundreds of
+/// megabytes inside the extension's container.
 @Test("A download whose hashing is cancelled leaves nothing behind")
 func aCancelledDownloadLeavesNoFile() async throws {
     let secrets = InMemorySecrets()
@@ -260,6 +287,7 @@ func aCancelledDownloadLeavesNoFile() async throws {
     let directory = FileManager.default.temporaryDirectory
         .appending(path: "rmcloud-cancelled-download-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
     defer { try? FileManager.default.removeItem(at: directory) }
 
     let payload = Data(String(repeating: "page", count: 4096).utf8)
@@ -285,13 +313,16 @@ func aCancelledDownloadLeavesNoFile() async throws {
 
 // MARK: - A request the caller gave up on
 
-// Everything `URLSession` throws arrives as a `URLError`. Carrying every one of
-// them outwards as `CloudError.transport` — the cancellation included — turns
-// `-999` into `SyncError.offline`, so a `Progress` the system
-// had itself cancelled comes back to `fileproviderd` as an unreachable server:
-// retries against a request nobody wants any more, and an error drawn over the
-// user's own decision. The extension has recognised a cancellation from the
-// start; it was the transport that stopped handing one over.
+/// Maps `URLError` cancelled, notConnectedToInternet and timedOut through `transportFailure`, and
+/// expects the cancellation to stay the `URLError` and the other two to become
+/// `CloudError.transport` with their codes.
+///
+/// Everything `URLSession` throws arrives as a `URLError`. Carrying every one of them outwards as
+/// `CloudError.transport`, the cancellation included, turns `-999` into `SyncError.offline`, so a
+/// `Progress` the system had itself cancelled comes back to `fileproviderd` as an unreachable
+/// server: retries against a request nobody wants any more, and an error drawn over the user's own
+/// decision. The extension has recognised a cancellation from the start; it was the transport that
+/// stopped handing one over.
 @Test("A cancellation stays one, and every other code stays a network failure")
 func aCancellationIsNotANetworkFailure() {
     let calledOff = transportFailure(URLError(.cancelled))
@@ -309,60 +340,67 @@ func aCancellationIsNotANetworkFailure() {
     )
 }
 
-// The rule above proves little on its own: what matters is that the real
-// transport reaches it, and that `URLSession` really does answer a task called
-// off with the error the rule is written about. A double standing in for
-// `HTTPTransporting` would step over exactly the line in question, so these two
-// go through `URLSessionTransport` itself, with a handler underneath that
-// answers nothing at all.
 #if canImport(Darwin)
-// These tests observe URLProtocol cancellation callbacks, which corelibs Foundation does not deliver.
-@Test("A GET the caller gave up on comes back as a cancellation")
-func aCancelledGetComesBackAsACancellation() async {
-    let url = SilentServer.url()
-    let transport = URLSessionTransport(session: SilentServer.session())
+    /// Cancels a GET parked in a silent URL protocol, and expects the `URLError` cancelled and not a
+    /// `CloudError`.
+    ///
+    /// The `transportFailure` rule proves little on its own: what matters is that the real transport reaches it,
+    /// and that `URLSession` really does answer a task called off with the error the rule is written
+    /// about. A double standing in for `HTTPTransporting` would step over exactly that line, so this
+    /// test and the next go through `URLSessionTransport` itself, with a handler underneath that
+    /// answers nothing at all. They observe URLProtocol cancellation callbacks, which corelibs
+    /// Foundation does not deliver.
+    @Test("A GET the caller gave up on comes back as a cancellation")
+    func aCancelledGetComesBackAsACancellation() async {
+        let url = SilentServer.url()
+        let transport = URLSessionTransport(session: SilentServer.session())
 
-    let asking = Task { _ = try await transport.send(URLRequest(url: url)) }
-    await until("the request to reach the wire") { SilentServer.isParked(url) }
-    asking.cancel()
+        let asking = Task { _ = try await transport.send(URLRequest(url: url)) }
+        await until("the request to reach the wire") { SilentServer.isParked(url) }
+        asking.cancel()
 
-    let error = await #expect(throws: (any Error).self) { try await asking.value }
-    #expect(error as? CloudError == nil, "a cancelled GET was reported as a network failure")
-    #expect((error as? URLError)?.code == .cancelled)
-}
+        let error = await #expect(throws: (any Error).self) { try await asking.value }
+        #expect(error as? CloudError == nil, "a cancelled GET was reported as a network failure")
+        #expect((error as? URLError)?.code == .cancelled)
+    }
 
-@Test("An upload the caller gave up on comes back as a cancellation")
-func aCancelledUploadComesBackAsACancellation() async throws {
-    let url = SilentServer.url()
-    let file = FileManager.default.temporaryDirectory
-        .appending(path: "rmcloud-cancelled-upload-\(UUID().uuidString)")
-    try Data("a document".utf8).write(to: file)
-    defer { try? FileManager.default.removeItem(at: file) }
+    /// Cancels an upload of a small file parked in a silent URL protocol, and expects the `URLError`
+    /// cancelled and not a `CloudError`.
+    @Test("An upload the caller gave up on comes back as a cancellation")
+    func aCancelledUploadComesBackAsACancellation() async throws {
+        let url = SilentServer.url()
+        let file = FileManager.default.temporaryDirectory
+            .appending(path: "rmcloud-cancelled-upload-\(UUID().uuidString)")
+        try Data("a document".utf8).write(to: file)
 
-    let transport = URLSessionTransport(session: SilentServer.session())
-    var request = URLRequest(url: url)
-    request.httpMethod = "PUT"
+        defer { try? FileManager.default.removeItem(at: file) }
 
-    let sending = Task { _ = try await transport.upload(request, fromFile: file) { _, _ in } }
-    await until("the body to reach the wire") { SilentServer.isParked(url) }
-    sending.cancel()
+        let transport = URLSessionTransport(session: SilentServer.session())
+        var request = URLRequest(url: url)
+        request.httpMethod = "PUT"
 
-    let error = await #expect(throws: (any Error).self) { try await sending.value }
-    #expect(error as? CloudError == nil, "a cancelled upload was reported as a network failure")
-    #expect((error as? URLError)?.code == .cancelled)
-}
+        let sending = Task { _ = try await transport.upload(request, fromFile: file) { _, _ in } }
+        await until("the body to reach the wire") { SilentServer.isParked(url) }
+        sending.cancel()
+
+        let error = await #expect(throws: (any Error).self) { try await sending.value }
+        #expect(error as? CloudError == nil, "a cancelled upload was reported as a network failure")
+        #expect((error as? URLError)?.code == .cancelled)
+    }
 
 #endif
 
 // MARK: - A document nobody is waiting for any more
 
-// The hash and the checksum are two full passes over the file, and they run in
-// a task of their own: taken on the actor they were passes the whole client
-// stood still for — no download, no root read, nothing else this process asks
-// of the cloud — while one upload spans a document of up to half a
-// gigabyte. A detached task inherits no cancellation, though, so the caller's
-// has to be handed over by hand. Without that hand-over the measuring grinds
-// on through a file nobody wants, and the document goes out after it.
+/// Cancels an upload of a 16 MiB file before it is awaited, and expects `CancellationError` and
+/// no request to the transport.
+///
+/// The hash and the checksum are two full passes over the file, and they run in a task of their
+/// own: taken on the actor they were passes the whole client stood still for, with no download, no
+/// root read, nothing else this process asks of the cloud, while one upload spans a document of up
+/// to half a gigabyte. A detached task inherits no cancellation, though, so the caller's has to be
+/// handed over by hand. Without that hand-over the measuring grinds on through a file nobody wants,
+/// and the document goes out after it.
 @Test("An upload nobody is waiting for stops measuring its file")
 func aCancelledUploadStopsMeasuring() async throws {
     let secrets = InMemorySecrets()
@@ -375,6 +413,7 @@ func aCancelledUploadStopsMeasuring() async throws {
     let file = FileManager.default.temporaryDirectory
         .appending(path: "rmcloud-abandoned-upload-\(UUID().uuidString)")
     try Data(count: 16 << 20).write(to: file)
+
     defer { try? FileManager.default.removeItem(at: file) }
 
     let transport = UnusedTransport()
@@ -397,24 +436,28 @@ func aCancelledUploadStopsMeasuring() async throws {
 
 // MARK: - What a response code means
 
-// One table, because one reading of the status now serves both transports:
-// requests throw what it returns, the websocket keeps its handshake error when
-// it returns nothing. Before they were two copies of the same switch, and the
-// success branch of the request side was never exercised at all — a mapping
-// that answered "refused" to a 204 would have gone unnoticed.
-
 /// A status and what the protocol should make of it.
+///
+/// One table, because one reading of the status now serves both transports: requests throw what it
+/// returns, the websocket keeps its handshake error when it returns nothing. Before they were two
+/// copies of the same switch, and the success branch of the request side was never exercised at
+/// all: a mapping that answered "refused" to a 204 would have gone unnoticed.
 private struct StatusReading: Sendable, CustomStringConvertible {
+    /// The HTTP status code of the response.
     let status: Int
+    /// The `Retry-After` header value that accompanies the status, if any.
     var retryAfter: String?
+    /// The error the protocol should raise for the status, or nil when the status is a success.
     let expected: CloudError?
 
+    /// The status and header as the parameterized test reports them.
     var description: String {
         let header = retryAfter.map { " (Retry-After: \($0))" } ?? ""
         return "\(status)\(header)"
     }
 }
 
+/// A fake response with the given status and an optional `Retry-After` header.
 private func response(_ status: Int, retryAfter: String?) -> HTTPURLResponse {
     HTTPURLResponse.fake(
         status,
@@ -423,6 +466,9 @@ private func response(_ status: Int, retryAfter: String?) -> HTTPURLResponse {
     )
 }
 
+/// Maps each status in the table through `CloudError.fromHTTP`, and expects the listed error:
+/// none for 200 and 204, unauthorized for 401 and 403, an HTTP error with the path for 404, 409,
+/// 412 and 500, and a rate limit that carries `Retry-After` when the header is present.
 @Test(
     "A response code reads the same for every caller",
     arguments: [
@@ -442,9 +488,11 @@ private func aResponseCodeReadsTheSameForEveryCaller(_ reading: StatusReading) {
     #expect(CloudError.fromHTTP(response(reading.status, retryAfter: reading.retryAfter)) == reading.expected)
 }
 
-// Registration is the one caller for which a 401 is not a stale token but a
-// mistyped code, and it says so at the call site rather than by re-reading the
-// status itself.
+/// Maps 401 and 403 through `fromHTTP(_:unauthorizedAs:)` with `.invalidOneTimeCode`, and expects
+/// that error for both and an ordinary HTTP error for a 500.
+///
+/// Registration is the one caller for which a 401 is not a stale token but a mistyped code, and it
+/// says so at the call site rather than by re-reading the status itself.
 @Test("A caller may name what 401 means to it")
 func aCallerMayNameWhatUnauthorizedMeansToIt() {
     let refused = response(401, retryAfter: nil)
@@ -462,12 +510,15 @@ func aCallerMayNameWhatUnauthorizedMeansToIt() {
 
 // MARK: - A socket that will not come up
 
-// `URLSession` answers `-1011` for every failed websocket upgrade — 401, 403,
-// a 500, a proxy's page, anything that is not `101`. Reading that code as a
-// 401 threw a good user token away on every reconnect while the service was
-// merely unwell, and buying a new one each time is how the recovery earned
-// itself a 429. It cut both ways: a real 401 was indistinguishable from a dead
-// server, so neither could be reported for what it was.
+/// Maps failed WebSocket upgrades through `URLSessionWebSocket.refusal`, and expects 401 and 403
+/// as unauthorized, 404 and 500 as HTTP errors with the path, 429 as a rate limit, and a missing
+/// response as a transport error.
+///
+/// `URLSession` answers `-1011` for every failed websocket upgrade: 401, 403, a 500, a proxy's
+/// page, anything that is not `101`. Reading that code as a 401 threw a good user token away on
+/// every reconnect while the service was merely unwell, and buying a new one each time is how the
+/// recovery earned itself a 429. It cut both ways: a real 401 was indistinguishable from a dead
+/// server, so neither could be reported for what it was.
 @Test("A refused handshake is read from its status, not from the URL error code")
 func aRefusedHandshakeIsReadFromItsStatus() throws {
     func refusal(_ status: Int) -> (any Error)? {
@@ -482,7 +533,8 @@ func aRefusedHandshakeIsReadFromItsStatus() throws {
     #expect(refusal(403) as? CloudError == .unauthorized)
     #expect(refusal(500) as? CloudError == .http(status: 500, path: "/notifications"))
     #expect(refusal(404) as? CloudError == .http(status: 404, path: "/notifications"))
-    if case .rateLimited = refusal(429) as? CloudError {} else {
+    if case .rateLimited = refusal(429) as? CloudError {
+    } else {
         Issue.record("a 429 handshake is a rate limit, not a bad response")
     }
 
@@ -491,8 +543,11 @@ func aRefusedHandshakeIsReadFromItsStatus() throws {
     #expect(offline as? CloudError == .transport(code: URLError.notConnectedToInternet.rawValue))
 }
 
-// The reconnect loop end to end and without a network: refused once for the
-// token, connected on the second attempt, one backoff in between.
+/// Scripts a socket that fails with unauthorized and then connects with one frame, and expects
+/// the signals dropped, connected and SyncComplete, two attempts, one backoff and one token
+/// exchange.
+///
+/// This is the reconnect loop end to end and without a network.
 @Test("A socket refused for its token reconnects with a new one")
 func theStreamReconnectsAfterARefusedToken() async throws {
     let secrets = InMemorySecrets()
@@ -517,6 +572,7 @@ func theStreamReconnectsAfterARefusedToken() async throws {
     await stream.start()
 
     var seen: [String] = []
+
     for await signal in signals {
         switch signal {
         case .dropped: seen.append("dropped")
@@ -524,8 +580,10 @@ func theStreamReconnectsAfterARefusedToken() async throws {
         case .event(let event): seen.append(event.event ?? "unnamed")
         case .unreadableFrame: seen.append("unreadable")
         }
+
         if seen.last == "SyncComplete" { break }
     }
+
     await stream.stop()
 
     #expect(seen == ["dropped", "connected", "SyncComplete"])
@@ -549,10 +607,13 @@ private func name(_ signal: NotificationSignal) -> String {
 /// What the stream said about itself, in the order it said it. A box rather
 /// than a bare `Mutex` because a `Mutex` is noncopyable and this is returned.
 final class SignalLog: Sendable {
+    /// The names of the signals recorded so far.
     private let entries = Mutex<[String]>([])
 
+    /// The recorded signal names, oldest first.
     var all: [String] { entries.withLock { $0 } }
 
+    /// Appends the name of a signal to the log.
     func record(_ signal: NotificationSignal) {
         entries.withLock { $0.append(name(signal)) }
     }
@@ -576,10 +637,13 @@ private func parkedStream() throws -> (NotificationStream, ParkingSockets, Signa
     return (stream, sockets, seen)
 }
 
-// A handshake is a round trip, and cancelling only asks. `stop()` returning
-// the moment it had asked — handle cleared, nothing waited for — lets an
-// attempt still inside the upgrade come back afterwards to a stream nobody is
-// listening to, report itself connected and hold the connection open.
+/// Stops a stream while its handshake is parked and releases the handshake after the cancel has
+/// landed, and expects no signal from the stream and its one socket closed.
+///
+/// A handshake is a round trip, and cancelling only asks. `stop()` returning the moment it had
+/// asked, with the handle cleared and nothing waited for, lets an attempt still inside the upgrade
+/// come back afterwards to a stream nobody is listening to, report itself connected and hold the
+/// connection open.
 @Test("A stopped stream neither reports itself connected nor leaves its socket open")
 func stoppingWaitsForTheHandshakeItCancelled() async throws {
     let (stream, sockets, seen) = try parkedStream()
@@ -601,12 +665,14 @@ func stoppingWaitsForTheHandshakeItCancelled() async throws {
     #expect(opened[0].isClosed, "the late handshake's socket outlived the stop")
 }
 
-// The watcher drives `stop`/`start` off Wi-Fi coming and going, so the two
-// arrive close together. With the handle cleared before the run was gone, the
-// second run started while the first was still in its handshake, and the two
-// shared one `socket` property: the late arrival closed what it found there —
-// the live connection — and sent a stream that had just come up round the
-// backoff for nothing.
+/// Stops a stream and starts it again while the first handshake is still parked, and expects the
+/// first socket closed, the second left open and a connected signal from the new run.
+///
+/// The watcher drives `stop`/`start` off Wi-Fi coming and going, so the two arrive close together.
+/// With the handle cleared before the run was gone, the second run started while the first was
+/// still in its handshake, and the two shared one `socket` property: the late arrival closed what
+/// it found there, the live connection, and sent a stream that had just come up round the backoff
+/// for nothing.
 @Test("The run that replaces a stopped one keeps its own socket")
 func aRestartedRunKeepsItsOwnSocket() async throws {
     let (stream, sockets, seen) = try parkedStream()
@@ -633,16 +699,18 @@ func aRestartedRunKeepsItsOwnSocket() async throws {
 
 // MARK: - The wait inside the handshake
 
-// The handshake's ping is waited for on a continuation, and a continuation is
-// not a cancellation point: nothing but failing the ping can end that wait. Left
-// without a cancellation handler it ran to `URLSession`'s own timeout — up to a
-// minute on an upgrade nobody answers — which is the wait
-// `NotificationStream.stop()` now sits behind on its way to erasing an account.
-//
-// `URLSessionWebSocket.connect` cannot be reached from a test: it is below
-// `WebSocketConnecting`, the port the doubles above replace, and wants a live
-// `URLSession`. So the wait itself is the seam, over the two things it actually
-// uses.
+/// Waits for a pong that is answered normally and for one that is answered with an error, and
+/// expects the first wait to return, the second to throw that error and the socket not to be
+/// cancelled.
+///
+/// The handshake's ping is waited for on a continuation, and a continuation is not a cancellation
+/// point: nothing but failing the ping can end that wait. Left without a cancellation handler it
+/// ran to `URLSession`'s own timeout, up to a minute on an upgrade nobody answers, which is the
+/// wait `NotificationStream.stop()` now sits behind on its way to erasing an account.
+///
+/// `URLSessionWebSocket.connect` cannot be reached from a test: it is below `WebSocketConnecting`,
+/// the port the doubles above replace, and wants a live `URLSession`. So the wait itself is the
+/// seam, over the two things it actually uses.
 @Test("A handshake ends with its ping, whichever way the ping goes")
 func aHandshakeEndsWithItsPing() async throws {
     let good = ScriptedPing()
@@ -660,8 +728,11 @@ func aHandshakeEndsWithItsPing() async throws {
     #expect(bad.cancels == 0, "an ordinary refusal closed the socket behind the caller's back")
 }
 
-// The defect itself: a caller that gives up has to be let go, and the only way
-// to let it go is to fail the ping it is waiting on.
+/// Cancels a wait whose ping is never answered, and expects the cancellation to reach the socket
+/// and the wait to throw instead of hanging.
+///
+/// This is the defect itself: a caller that gives up has to be let go, and the only way to let it
+/// go is to fail the ping it is waiting on.
 @Test("A handshake nobody is waiting for any more stops waiting")
 func aCancelledHandshakeStopsWaiting() async {
     let probe = ScriptedPing()
@@ -677,11 +748,13 @@ func aCancelledHandshakeStopsWaiting() async {
     await #expect(throws: (any Error).self) { try await coming.value }
 }
 
-// The two land on top of each other in the one case this exists for: the ping
-// comes back at the moment the caller gives up. Only the ping's own answer may
-// resume the wait — a cancellation handler that resumed as well would be a
-// second resume of a `CheckedContinuation`, which traps and takes the whole run
-// with it. That trap is the assertion; there is nothing to write down.
+/// Answers the ping and cancels the wait at the same moment, 200 times, and expects each wait to
+/// end with a single outcome and no double resume.
+///
+/// The two land on top of each other in the one case this exists for: the ping comes back at the
+/// moment the caller gives up. Only the ping's own answer may resume the wait. A cancellation
+/// handler that resumed as well would be a second resume of a `CheckedContinuation`, which traps
+/// and takes the whole run with it. That trap is the assertion; there is nothing to write down.
 @Test("A ping answering as the wait is cancelled resumes it exactly once")
 func aPingRacingCancellationResumesOnce() async {
     // Repeated because once is not a race: the answer and the cancel have to
@@ -704,11 +777,13 @@ func aPingRacingCancellationResumesOnce() async {
 
 // MARK: - One token bought between everybody who wants one
 
-// `CloudClient` is a reentrant actor and `LibraryLoader` walks the tree with its
-// requests side by side, so N of them miss the cache in the same moment. Without
-// coalescing, each would buy a token of its own — N exchanges back to back, which is the
-// request the service counts most tightly and how a recovery earns itself the
-// 429 the rest of this file is written against.
+/// Starts eight concurrent `userToken()` calls against a gated transport, and expects every
+/// caller to get the same token from a single exchange.
+///
+/// `CloudClient` is a reentrant actor and `LibraryLoader` walks the tree with its requests side by
+/// side, so N of them miss the cache in the same moment. Without coalescing, each would buy a
+/// token of its own: N exchanges back to back, which is the request the service counts most
+/// tightly and how a recovery earns itself the 429 the rest of this file is written against.
 @Test("Callers who all want a token at once buy one between them")
 func concurrentCallersShareOneExchange() async throws {
     let secrets = CountingSecrets()
@@ -728,17 +803,21 @@ func concurrentCallersShareOneExchange() async throws {
     transport.release()
 
     var got: [String] = []
+
     for asker in askers { got.append(try await asker.value) }
 
     #expect(got == Array(repeating: bought, count: 8))
     #expect(transport.requests.count == 1, "each caller bought a token of its own")
 }
 
-// The exchange belongs to everybody waiting on it, not to whoever asked first —
-// which is why it is an unstructured task rather than a child of that caller.
-// In the extension the first caller is routinely a Finder request that gives up,
-// and a child would go down with it, taking the token the others are still
-// waiting for.
+/// Cancels the caller that started a token exchange after a second caller has joined it, and
+/// expects the exchange to keep running past the cancel, the second caller to get the token and
+/// only one request to have been made.
+///
+/// The exchange belongs to everybody waiting on it, not to whoever asked first, which is why it
+/// is an unstructured task rather than a child of that caller. In the extension the first caller
+/// is routinely a Finder request that gives up, and a child would go down with it, taking the
+/// token the others are still waiting for.
 @Test("A caller who gives up mid-exchange takes nobody else's token with it")
 func aDepartingWaiterDoesNotBreakTheExchange() async throws {
     let secrets = CountingSecrets()
@@ -768,9 +847,12 @@ func aDepartingWaiterDoesNotBreakTheExchange() async throws {
     #expect(transport.requests.count == 1, "the one left behind had to buy its own after all")
 }
 
-// A shared exchange must not become a shared failure that outlives it. Whoever
-// comes next is entitled to a fresh attempt rather than to somebody else's
-// outage — the same rule as the first fill of the index.
+/// Fails the exchange with a 503 on every attempt the retry policy allows, then asks again, and
+/// expects the first call to throw and the next to buy a token on a fresh attempt.
+///
+/// A shared exchange must not become a shared failure that outlives it. Whoever comes next is
+/// entitled to a fresh attempt rather than to somebody else's outage, the same rule as the first
+/// fill of the index.
 @Test("An exchange that failed is not inherited by the next caller")
 func aFailedExchangeIsNotRemembered() async throws {
     let secrets = InMemorySecrets()
@@ -790,8 +872,11 @@ func aFailedExchangeIsNotRemembered() async throws {
     #expect(transport.requests.count == attempts + 1)
 }
 
-// Foundation's own defect: a pong handler called twice on a connection the
-// network aborted. The second call must not reach the continuation.
+/// Answers the handshake ping twice with a timeout error, and expects the wait to throw that
+/// error once and not trap.
+///
+/// This is Foundation's own defect: a pong handler called twice on a connection the network
+/// aborted. The second call must not reach the continuation.
 @Test("A ping answered twice resumes the wait once and drops the second answer")
 func aPingAnsweredTwiceResumesOnce() async {
     let probe = TwiceAnsweringPing()
@@ -811,18 +896,24 @@ func aPingAnsweredTwiceResumesOnce() async {
 /// A ping whose answer arrives twice — what `URLSessionWebSocketTask` did on
 /// a connection the network aborted, whatever its contract says.
 final class TwiceAnsweringPing: HandshakePinging {
+    /// The completion handler of the ping in flight, if one was sent.
     private let answer = Mutex<(@Sendable ((any Error)?) -> Void)?>(nil)
 
+    /// Whether a ping is waiting for its answer.
     var isPinging: Bool { answer.withLock { $0 != nil } }
 
+    /// Keeps the completion handler so that the test can call it later.
     func sendPing(_ answer: @escaping @Sendable ((any Error)?) -> Void) {
         self.answer.withLock { $0 = answer }
     }
 
+    /// Does nothing: this double keeps no connection to take down.
     func cancel() {}
 
+    /// Calls the stored completion handler twice with the same error.
     func answerTwice(_ error: any Error) {
         guard let answer = answer.withLock({ $0 }) else { return }
+
         answer(error)
         answer(error)
     }
@@ -832,14 +923,21 @@ final class TwiceAnsweringPing: HandshakePinging {
 /// `URLSessionWebSocketTask`'s does: it fails the ping in flight through that
 /// ping's own answer — once, whichever of the two got there first.
 final class ScriptedPing: HandshakePinging {
+    /// What the double tracks about its one ping, guarded by a single lock.
     private struct State {
+        /// The completion handler of the ping in flight, if any.
         var answer: (@Sendable ((any Error)?) -> Void)?
+        /// Whether the ping has already been answered.
         var settled = false
+        /// Whether a ping was ever sent.
         var pinged = false
+        /// Whether the socket was taken down.
         var cancelled = false
+        /// How many times the socket was taken down.
         var cancels = 0
     }
 
+    /// The double's state, behind one lock.
     private let state = Mutex(State())
 
     /// Whether the wait has got as far as sending its ping.
@@ -847,18 +945,23 @@ final class ScriptedPing: HandshakePinging {
     /// How many times the wait asked for the socket to be taken down.
     var cancels: Int { state.withLock { $0.cancels } }
 
+    /// Sends the ping, or fails it at once when the socket is already down.
     func sendPing(_ answer: @escaping @Sendable ((any Error)?) -> Void) {
         // A ping sent to a task that is already down fails at once rather than
         // parking — the case where the wait was cancelled before it began.
         let failNow = state.withLock { state -> Bool in
             state.pinged = true
+
             guard !state.cancelled else { return true }
+
             state.answer = answer
             return false
         }
+
         if failNow { answer(URLError(.cancelled)) }
     }
 
+    /// Takes the socket down and fails the ping in flight through its own answer.
     func cancel() {
         state.withLock { state in
             state.cancels += 1
@@ -871,9 +974,13 @@ final class ScriptedPing: HandshakePinging {
     /// continuation, and a resume is not something to hold a mutex across.
     func answer(_ error: (any Error)?) {
         let waiting = state.withLock { state -> (@Sendable ((any Error)?) -> Void)? in
+
             guard !state.settled else { return nil }
+
             state.settled = true
+
             defer { state.answer = nil }
+
             return state.answer
         }
         waiting?(error)
@@ -889,16 +996,23 @@ final class ScriptedPing: HandshakePinging {
 /// from its opposite: made a child of that caller, the exchange would be
 /// cancelled here and answer nobody.
 final class GatedTransport: HTTPTransporting {
+    /// The body every answer carries.
     private let body: String
+    /// Whether the test has let the held request go.
     private let open = Mutex(false)
+    /// Every request that reached the transport, in order.
     private let recorded = Mutex<[URLRequest]>([])
+    /// How many times the held request has looked at the gate.
     private let rounds = Mutex(0)
+    /// Whether the held request was cancelled.
     private let cancelled = Mutex(false)
 
+    /// Creates a transport that answers every request with `body` once it is released.
     init(body: String) {
         self.body = body
     }
 
+    /// The requests that reached the transport, in order.
     var requests: [URLRequest] { recorded.withLock { $0 } }
     /// How often the held request has looked at the gate. A test that needs to
     /// know a request is *still there* has nothing else to count: absence
@@ -907,18 +1021,23 @@ final class GatedTransport: HTTPTransporting {
     /// Whether the held request was taken down rather than let go.
     var wasCancelled: Bool { cancelled.withLock { $0 } }
 
+    /// Lets the held requests go.
     func release() { open.withLock { $0 = true } }
 
+    /// Records the request, holds it until the gate opens, then answers with the body.
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         recorded.withLock { $0.append(request) }
+
         while !open.withLock({ $0 }) {
             if Task.isCancelled {
                 cancelled.withLock { $0 = true }
                 throw CancellationError()
             }
+
             rounds.withLock { $0 += 1 }
             await Task.yield()
         }
+
         let response = HTTPURLResponse.fake(for: request)
         return (Data(body.utf8), response)
     }
@@ -930,20 +1049,26 @@ final class GatedTransport: HTTPTransporting {
 /// exchange under way or starts one, and from outside the actor it is the only
 /// sign that it has got that far.
 final class CountingSecrets: CloudSecretStoring {
+    /// The secrets that were saved.
     private let storage = Mutex<[CloudSecret: String]>([:])
+    /// How many times each secret was read.
     private let counts = Mutex<[CloudSecret: Int]>([:])
 
+    /// How many times the given secret was read.
     func reads(_ which: CloudSecret) -> Int { counts.withLock { $0[which] ?? 0 } }
 
+    /// Returns the stored secret and counts the read.
     func secret(_ which: CloudSecret) throws -> String? {
         counts.withLock { $0[which, default: 0] += 1 }
         return storage.withLock { $0[which] }
     }
 
+    /// Stores a secret.
     func save(_ value: String, as which: CloudSecret) throws {
         storage.withLock { $0[which] = value }
     }
 
+    /// Removes a secret.
     func forget(_ which: CloudSecret) throws {
         storage.withLock { $0[which] = nil }
     }
@@ -954,9 +1079,13 @@ final class CountingSecrets: CloudSecretStoring {
 /// Once the script runs out it parks rather than answering, so the reconnect
 /// loop stops spinning and the test can close it down in its own time.
 final class ScriptedSockets: WebSocketConnecting {
+    /// The URLs the factory was asked to connect to, in order.
     let urls = Mutex<[URL]>([])
+    /// The prepared outcomes still to be handed out, oldest first.
     private let outcomes: Mutex<[Result<[NotificationFrame], any Error>]>
+    /// How many connection attempts were made.
     private let count = Mutex(0)
+    /// The sockets handed out so far.
     private let handedOut = Mutex<[FrameQueue]>([])
     /// Which attempts hand out a socket whose keepalive is not answered,
     /// numbered from one. A dead connection is not a refused one: the
@@ -964,18 +1093,22 @@ final class ScriptedSockets: WebSocketConnecting {
     /// ping can find it.
     private let deafToPings: Set<Int>
 
+    /// Creates a factory from prepared outcomes and the attempts whose socket fails its pings.
     init(_ outcomes: [Result<[NotificationFrame], any Error>], failingPingOn deaf: Set<Int> = []) {
         self.outcomes = Mutex(outcomes)
         deafToPings = deaf
     }
 
+    /// How many connection attempts were made.
     var attempts: Int { count.withLock { $0 } }
 
     /// The sockets this factory has given out, in the order it gave them.
     var sockets: [FrameQueue] { handedOut.withLock { $0 } }
 
+    /// Records the URL, then hands out the next prepared outcome or parks once none is left.
     func connect(to request: URLRequest) async throws -> any WebSocketReceiving {
         if let url = request.url { urls.withLock { $0.append(url) } }
+
         let mine = count.withLock { held -> Int in
             held += 1
             return held
@@ -983,10 +1116,12 @@ final class ScriptedSockets: WebSocketConnecting {
         let next = outcomes.withLock { queue in
             queue.isEmpty ? nil : queue.removeFirst()
         }
+
         guard let next else {
             try await Task.sleep(for: .seconds(3600))
             throw CancellationError()
         }
+
         switch next {
         case .failure(let error): throw error
         case .success(let frames):
@@ -1003,11 +1138,16 @@ final class ScriptedSockets: WebSocketConnecting {
 /// the stream round the reconnect loop again, and a test counting attempts
 /// would then be counting how fast it got to its assertions.
 final class FrameQueue: WebSocketReceiving {
+    /// The frames still to be handed over, oldest first.
     private let frames: Mutex<[NotificationFrame]>
+    /// Whether the socket was closed.
     private let closed = Mutex(false)
+    /// How many pings the socket was asked for.
     private let pings = Mutex(0)
+    /// Whether every ping fails.
     private let pingFails: Bool
 
+    /// Creates a socket that hands over `frames` and fails its pings when `pingFails` is set.
     init(_ frames: [NotificationFrame], pingFails: Bool = false) {
         self.frames = Mutex(frames)
         self.pingFails = pingFails
@@ -1026,16 +1166,21 @@ final class FrameQueue: WebSocketReceiving {
     /// watch for, only the delivery after which nothing more can arrive.
     var isDrained: Bool { frames.withLock { $0.isEmpty } }
 
+    /// Counts the ping and fails it when the socket was prepared to.
     func ping() async throws {
         pings.withLock { $0 += 1 }
+
         if pingFails { throw URLError(.networkConnectionLost) }
     }
 
+    /// Hands over the next prepared frame, or parks once the frames have run out.
     func receive() async throws -> NotificationFrame {
         let next = frames.withLock { queue in
             queue.isEmpty ? nil : queue.removeFirst()
         }
+
         if let next { return next }
+
         // Parked until somebody closes it, and then failed — which is what the
         // real socket does and the whole reason the stream ever calls `cancel`
         // on one: `URLSessionWebSocketTask.receive()` is no cancellation point,
@@ -1046,9 +1191,11 @@ final class FrameQueue: WebSocketReceiving {
         while !isClosed {
             try await Task.sleep(for: .milliseconds(5))
         }
+
         throw URLError(.cancelled)
     }
 
+    /// Closes the socket.
     func cancel() {
         closed.withLock { $0 = true }
     }
@@ -1067,14 +1214,19 @@ final class FrameQueue: WebSocketReceiving {
 /// The cancellation handler is bookkeeping and nothing else: it lets a test
 /// release the gate *after* the cancel has landed instead of racing it.
 final class ParkingSockets: WebSocketConnecting {
+    /// How many connection attempts have begun.
     private let started = Mutex(0)
+    /// The attempts whose gate the test has opened, numbered from one.
     private let released = Mutex(Set<Int>())
+    /// How many attempts were cancelled while waiting.
     private let cancels = Mutex(0)
+    /// The sockets handed out so far.
     private let handedOut = Mutex<[FrameQueue]>([])
 
     /// The sockets this factory has given out, in the order it gave them.
     var sockets: [FrameQueue] { handedOut.withLock { $0 } }
 
+    /// Parks until the test releases this attempt, then hands out a socket.
     func connect(to request: URLRequest) async throws -> any WebSocketReceiving {
         let mine = started.withLock { count in
             count += 1
@@ -1108,52 +1260,57 @@ final class ParkingSockets: WebSocketConnecting {
     }
 }
 
-/// A server that answers nothing at all, so that the only way out of a request
-/// is the caller giving up.
-///
-/// A `URLProtocol` rather than one more `HTTPTransporting` double: what is
-/// under test is `URLSessionTransport` itself — the catch that reads what
-/// `URLSession` threw — and a double standing in for the transport would step
-/// over exactly that line. Requests are held by URL rather than counted,
-/// because the tests here run side by side and each has to wait for its own.
 #if canImport(Darwin)
-final class SilentServer: URLProtocol {
-    private static let held = Mutex<Set<String>>([])
+    /// A server that answers nothing at all, so that the only way out of a request
+    /// is the caller giving up.
+    ///
+    /// A `URLProtocol` rather than one more `HTTPTransporting` double: what is
+    /// under test is `URLSessionTransport` itself — the catch that reads what
+    /// `URLSession` threw — and a double standing in for the transport would step
+    /// over exactly that line. Requests are held by URL rather than counted,
+    /// because the tests here run side by side and each has to wait for its own.
+    final class SilentServer: URLProtocol {
+        /// The URLs of the requests currently held by the handler.
+        private static let held = Mutex<Set<String>>([])
 
-    /// A URL no other test in this file is waiting on.
-    static func url() -> URL {
-        URL.constant("https://sync.invalid/sync/v3/files/\(UUID().uuidString)")
+        /// A URL no other test in this file is waiting on.
+        static func url() -> URL {
+            URL.constant("https://sync.invalid/sync/v3/files/\(UUID().uuidString)")
+        }
+
+        /// Whether a request for this URL is sitting inside the handler.
+        static func isParked(_ url: URL) -> Bool {
+            held.withLock { $0.contains(url.absoluteString) }
+        }
+
+        /// A session that goes nowhere but here.
+        static func session() -> URLSession {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [SilentServer.self]
+            return URLSession(configuration: configuration)
+        }
+
+        /// Accepts every request.
+        override static func canInit(with request: URLRequest) -> Bool { true }
+        /// Returns the request unchanged.
+        override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+        /// Nothing is answered, and nothing is failed: the request stays here until
+        /// somebody takes it away.
+        override func startLoading() {
+            guard let url = request.url?.absoluteString else { return }
+
+            Self.held.withLock { _ = $0.insert(url) }
+        }
+
+        /// Releases the held request. On this handler that only happens because the
+        /// task was cancelled.
+        override func stopLoading() {
+            guard let url = request.url?.absoluteString else { return }
+
+            Self.held.withLock { _ = $0.remove(url) }
+        }
     }
-
-    /// Whether a request for this URL is sitting inside the handler.
-    static func isParked(_ url: URL) -> Bool {
-        held.withLock { $0.contains(url.absoluteString) }
-    }
-
-    /// A session that goes nowhere but here.
-    static func session() -> URLSession {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [SilentServer.self]
-        return URLSession(configuration: configuration)
-    }
-
-    override static func canInit(with request: URLRequest) -> Bool { true }
-    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    /// Nothing is answered, and nothing is failed: the request stays here until
-    /// somebody takes it away.
-    override func startLoading() {
-        guard let url = request.url?.absoluteString else { return }
-        Self.held.withLock { _ = $0.insert(url) }
-    }
-
-    /// Which, on this handler, only ever happens because the task was
-    /// cancelled.
-    override func stopLoading() {
-        guard let url = request.url?.absoluteString else { return }
-        Self.held.withLock { _ = $0.remove(url) }
-    }
-}
 
 #endif
 
@@ -1164,16 +1321,19 @@ final class SilentServer: URLProtocol {
 /// gone never goes out — and an absence needs somebody to have been watching
 /// for it.
 final class UnusedTransport: HTTPTransporting {
+    /// The calls that arrived, as a verb and a path.
     private let reached = Mutex<[String]>([])
 
     /// Every call that arrived, in order.
     var visits: [String] { reached.withLock { $0 } }
 
+    /// Records the call and fails it, because the test expects no request.
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         reached.withLock { $0.append("send \(request.url?.path() ?? "")") }
         throw CloudError.malformedResponse("the test expected no request at all")
     }
 
+    /// Records the call and fails it, because the test expects no upload.
     func upload(
         _ request: URLRequest,
         fromFile file: URL,
@@ -1188,25 +1348,33 @@ final class UnusedTransport: HTTPTransporting {
 /// the client leaves behind can be counted without the shared temporary
 /// directory getting in the way.
 final class DownloadingTransport: HTTPTransporting {
+    /// The directory the downloaded files are written to.
     private let directory: URL
+    /// The body written into every downloaded file.
     private let body: Data
 
+    /// Creates a transport that writes downloads of `body` into `directory`.
     init(directory: URL, body: Data) {
         self.directory = directory
         self.body = body
     }
 
+    /// Fails the call: the token is already in the store, so no plain request should be made.
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         // Nothing on this path should need one: the token is in the store.
         throw CloudError.malformedResponse("the test expected no plain request")
     }
 
+    /// Writes the body to a new file in the directory, unless it exceeds the size ceiling.
     func download(
         _ request: URLRequest,
         limitBytes: Int64,
         onProgress: @escaping TransferProgress
     ) async throws -> (URL, HTTPURLResponse) {
-        if let error = DownloadCeiling(limitBytes: limitBytes).refusal(written: 0, expected: Int64(body.count)) { throw error }
+        if let error = DownloadCeiling(limitBytes: limitBytes).refusal(written: 0, expected: Int64(body.count)) {
+            throw error
+        }
+
         let file = directory.appending(path: UUID().uuidString)
         try body.write(to: file)
         onProgress(Int64(body.count), Int64(body.count))

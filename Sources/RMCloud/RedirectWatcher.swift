@@ -3,10 +3,11 @@
 // found in the LICENSE file.
 
 import Foundation
-#if canImport(FoundationNetworking)
-import FoundationNetworking
-#endif
 import Synchronization
+
+#if canImport(FoundationNetworking)
+    import FoundationNetworking
+#endif
 
 /// The one thing the small requests need a delegate for: meeting a redirect.
 ///
@@ -19,6 +20,7 @@ import Synchronization
 /// with a server under it: the rule about the token is only worth having if it
 /// is reached, and nothing above this delegate can see whether it was.
 final class RedirectWatcher: NSObject, URLSessionTaskDelegate, Sendable {
+    /// Pass each redirect through `followRedirect`, which decides whether the request may follow it.
     func urlSession(
         _ session: URLSession,
         task: URLSessionTask,

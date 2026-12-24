@@ -3,10 +3,11 @@
 // found in the LICENSE file.
 
 import Foundation
-#if canImport(FoundationNetworking)
-import FoundationNetworking
-#endif
 import RedactLog
+
+#if canImport(FoundationNetworking)
+    import FoundationNetworking
+#endif
 
 /// The tokens: the long-lived device token and the short-lived user token,
 /// both in the Keychain. Only a ready token is handed outwards, never the
@@ -28,18 +29,25 @@ public actor TokenProvider {
     /// sync, which is the thing being avoided.
     static let expiryMargin: TimeInterval = 5 * 60
 
+    /// The auth and sync hosts.
     private let endpoints: CloudEndpoints
+    /// Carries the token requests.
     private let transport: any HTTPTransporting
+    /// Where the device token is stored.
     private let secrets: any CloudSecretStoring
+    /// The clock, replaceable in tests.
     private let now: @Sendable () -> Date
     /// The same retry policy and the same clock the client runs its protocol
     /// requests under. The auth host is a host like the other, and a 5xx or a
     /// dropped connection there is no more permanent than one on the sync
     /// host — see `send(_:unauthorizedAs:badRequestAs:)`.
     private let policy: RetryPolicy
+    /// Waits between retries.
     private let sleeper: any Sleeping
 
+    /// The user token currently cached.
     private var cachedUserToken: String?
+    /// When the cached user token was obtained.
     private var cachedAt: Date?
     /// The cached token's own `exp`, read once when it was cached. Reading it
     /// off the token instead would decode base64 and JSON on every request of
@@ -89,8 +97,10 @@ public actor TokenProvider {
     /// belongs to a later exchange — which is possible, because `forgetDevice`
     /// clears this while the task it names is still in the air.
     private var exchange: (id: Int, task: Task<String, any Error>)?
+    /// The identifier given to the last token exchange started.
     private var lastExchangeID = 0
 
+    /// Create a provider; the defaults are production hosts, the standard transport and the system clock.
     public init(
         endpoints: CloudEndpoints = .production,
         transport: any HTTPTransporting = URLSessionTransport(),
@@ -119,6 +129,7 @@ public actor TokenProvider {
     /// what was sent.
     static let deviceDescription = "desktop-macos"
 
+    /// Whether a device token is stored.
     public var isRegistered: Bool {
         get throws { try secrets.secret(.deviceToken) != nil }
     }
@@ -126,6 +137,7 @@ public actor TokenProvider {
     /// Exchanging a one-time code from my.remarkable.com for a device token.
     public func registerDevice(oneTimeCode code: String) async throws {
         let normalized = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
         guard normalized.count == 8 else { throw CloudError.invalidOneTimeCode }
 
         // Which session this exchange belongs to, settled before the request
@@ -178,6 +190,7 @@ public actor TokenProvider {
     /// is read here as the thing having been done.
     public func revokeDevice() async throws {
         guard let deviceToken = try secrets.secret(.deviceToken) else { return }
+
         var request = ProtocolRequest.to(endpoints.deleteDeviceToken, method: "POST")
         request.setValue("Bearer \(deviceToken)", forHTTPHeaderField: "Authorization")
         request.httpBody = Data()
@@ -188,6 +201,7 @@ public actor TokenProvider {
             Log.cloud.info("device token already refused by the server: nothing left to revoke")
             return
         }
+
         Log.cloud.info("device token revoked at the server")
     }
 
@@ -207,6 +221,7 @@ public actor TokenProvider {
     private func forgetUserToken() throws {
         // A fresh registration may use a store that reports a missing deletion as an error.
         if try secrets.secret(.userToken) != nil { try secrets.forget(.userToken) }
+
         cachedUserToken = nil
         cachedAt = nil
         cachedExpiry = nil
@@ -225,16 +240,19 @@ public actor TokenProvider {
         if let cachedUserToken, Self.isUsable(expiring: cachedExpiry, heldSince: cachedAt, at: now()) {
             return cachedUserToken
         }
+
         // The store outlives the process, and a token bought a minute ago is
         // as good in this process as it was in the last one. Except the one
         // the server has just refused: that is the token this call exists to
         // get away from.
         if let stored = (try? secrets.secret(.userToken)),
-           stored != rejectedUserToken,
-           Self.isFresh(stored, at: serverNow()) {
+            stored != rejectedUserToken,
+            Self.isFresh(stored, at: serverNow())
+        {
             cache(stored)
             return stored
         }
+
         // Somebody is already buying one; wait for that rather than buy a
         // second. Safe even for a caller that has just been refused: a 401 in
         // the air while this exchange runs is necessarily about a token bought
@@ -246,6 +264,7 @@ public actor TokenProvider {
         guard let deviceToken = try secrets.secret(.deviceToken) else {
             throw CloudError.notRegistered
         }
+
         // Unstructured on purpose, and it is the point of the whole field: the
         // exchange belongs to everybody waiting on it rather than to whoever
         // asked first. A child task would go down with that caller — and in the
@@ -271,6 +290,7 @@ public actor TokenProvider {
         let id = lastExchangeID
         let task = Task<String, any Error> {
             defer { self.endExchange(id) }
+
             return try await self.buyUserToken(using: deviceToken)
         }
         exchange = (id, task)
@@ -321,11 +341,16 @@ public actor TokenProvider {
     /// line is what points at it.
     private func noteClockSkew(of token: String) {
         guard let issued = Self.issuedAt(of: token) else { return }
+
         let skew = now().timeIntervalSince(issued)
+
         // A malformed issuance date cannot calibrate the clock.
         guard let wholeSeconds = Int(exactly: abs(skew).rounded(.towardZero)) else { return }
+
         measuredSkew = skew
+
         guard abs(skew) > Self.clockSkewTolerance else { return }
+
         Log.cloud.error(
             """
             this Mac's clock is \(wholeSeconds, .public) s \(skew > 0 ? "ahead of" : "behind", .public) the \
@@ -342,6 +367,7 @@ public actor TokenProvider {
     /// with the first fill of the index.
     private func endExchange(_ id: Int) {
         guard exchange?.id == id else { return }
+
         exchange = nil
     }
 
@@ -351,7 +377,16 @@ public actor TokenProvider {
         // Whose token this is about to be. Checked again once the answer is
         // back: see `registrationSession`.
         let session = registrationSession
+        let token = try await requestUserToken(using: deviceToken)
+        try confirmStillRegistered(session, deviceToken: deviceToken)
+        adopt(token)
+        Log.cloud.debug("got user token \(token, .secret)")
+        return token
+    }
 
+    /// Exchange `deviceToken` for a user token on the wire and return the
+    /// token the answer carries.
+    private func requestUserToken(using deviceToken: String) async throws -> String {
         var request = ProtocolRequest.to(endpoints.newUserToken, method: "POST")
         request.setValue("Bearer \(deviceToken)", forHTTPHeaderField: "Authorization")
         request.httpBody = Data()
@@ -361,8 +396,14 @@ public actor TokenProvider {
         // same device token refuses before a tablet is paired to the account
         // and succeeds once one is.
         let data = try await send(request, badRequestAs: .accountWithoutTablet)
-        let token = try Self.token(in: data, called: "user token")
+        return try Self.token(in: data, called: "user token")
+    }
 
+    /// Throw `notRegistered` unless the registration the exchange started
+    /// under, `session`, is still current here and `deviceToken` is still the
+    /// one in the store: a token bought for an account that has since gone is
+    /// neither kept nor handed out.
+    private func confirmStillRegistered(_ session: Int, deviceToken: String) throws {
         guard session == registrationSession else {
             // The device was forgotten, or another one registered, while this
             // exchange was in the air. The token is good and belongs to nobody
@@ -387,7 +428,12 @@ public actor TokenProvider {
             Log.cloud.info("user token arrived after the account left the Keychain: dropping it")
             throw CloudError.notRegistered
         }
+    }
 
+    /// Make a freshly bought `token` the one in use: note the clock skew it
+    /// shows, cache it, forget the last refusal, and keep it in the store
+    /// while it has life left.
+    private func adopt(_ token: String) {
         // The skew first, so the expiry cached next is already on our clock.
         noteClockSkew(of: token)
         cache(token)
@@ -395,6 +441,7 @@ public actor TokenProvider {
         // longer the thing standing in the way — and holding on to it would
         // make a token it has just handed back unusable.
         rejectedUserToken = nil
+
         // Kept only when it says when it dies, and only while it still has a
         // life to spend. A token whose shape we do not recognise would have to
         // be trusted on a timestamp of our own; one already past its `exp` is
@@ -416,8 +463,6 @@ public actor TokenProvider {
                 "the user token could not be kept in the store: \(String(describing: error), .public)"
             )
         }
-        Log.cloud.debug("got user token \(token, .secret)")
-        return token
     }
 
     /// One request to the auth host, sent and checked under the client's own
@@ -449,12 +494,15 @@ public actor TokenProvider {
         let transport = transport
         return try await withRetry(policy: policy, sleeper: sleeper) {
             let (data, response) = try await transport.send(request)
+
             do {
                 try transport.validate(response, unauthorizedAs: unauthorized)
             } catch let error as CloudError {
                 if case .http(status: 400, _) = error, let badRequest { throw badRequest }
+
                 throw error
             }
+
             return data
         }
     }
@@ -468,8 +516,9 @@ public actor TokenProvider {
     /// inexplicable 401 — for a day, in the case of a user token cached here.
     /// `called` is what the failure names, so that the two are told apart.
     private static func token(in data: Data, called what: String) throws -> String {
-        guard let token = String(bytes: data, encoding: .utf8)?
-            .trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty
+        guard
+            let token = String(bytes: data, encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty
         else { throw CloudError.malformedResponse("\(what) is empty or not UTF-8") }
         return token
     }
@@ -517,15 +566,20 @@ public actor TokenProvider {
         } else if rejectedUserToken != nil {
             return
         }
+
         rejectedUserToken = refused
         cachedUserToken = nil
         cachedAt = nil
         cachedExpiry = nil
     }
 
+    /// The body of the device registration request.
     private struct DeviceTokenRequest: Encodable {
+        /// The one-time code.
         let code: String
+        /// A description of this device.
         let deviceDesc: String
+        /// The device identifier.
         let deviceID: String
     }
 }

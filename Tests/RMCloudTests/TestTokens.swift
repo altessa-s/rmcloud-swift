@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 import Foundation
+
 @testable import RMCloud
 
 // What a test needs before it can ask the client anything: a token that looks

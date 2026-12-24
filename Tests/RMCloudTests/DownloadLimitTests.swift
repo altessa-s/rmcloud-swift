@@ -3,12 +3,14 @@
 // found in the LICENSE file.
 
 import Foundation
-#if canImport(FoundationNetworking)
-import FoundationNetworking
-#endif
-@testable import RMCloud
 import Synchronization
 import Testing
+
+@testable import RMCloud
+
+#if canImport(FoundationNetworking)
+    import FoundationNetworking
+#endif
 
 // What a blob download was allowed to cost. The path into memory has been
 // bounded since it was written — `URLSessionTransport.bodyLimit`, checked on
@@ -20,6 +22,9 @@ import Testing
 
 // MARK: - The rule
 
+/// Checks a 100-byte ceiling against written counts of 100, 101 and 200 with
+/// declared sizes of 100 and -1. Expects a refusal only when the bytes written
+/// exceed 100, whatever was declared.
 @Test("A ceiling refuses the bytes that arrived, whatever was declared")
 func aCeilingRefusesTheBytesThatArrived() {
     let ceiling = DownloadCeiling(limitBytes: 100)
@@ -38,8 +43,9 @@ func aCeilingRefusesTheBytesThatArrived() {
     )
 }
 
-// The declared length is worth reading for one reason: the refusal lands on the
-// first report rather than after a ceiling's worth of bytes has gone to disk.
+/// Reports one byte written against a declared length of 4096 under a 100-byte
+/// ceiling and expects an immediate refusal, so nothing near a ceiling's worth
+/// of bytes reaches disk first.
 @Test("A declared length past the ceiling is refused before the bytes arrive")
 func aCeilingRefusesADeclaredLengthAtOnce() {
     #expect(
@@ -48,6 +54,8 @@ func aCeilingRefusesADeclaredLengthAtOnce() {
     )
 }
 
+/// Expects declared sizes of 0 and -1 to fall back to `blobSizeLimit` and a
+/// positive declared size to be used as the ceiling itself.
 @Test("A blob nobody declared a size for still has a ceiling")
 func anUndeclaredSizeFallsBackToTheGeneralCeiling() {
     #expect(CloudClient.ceiling(forDeclared: 0) == CloudClient.blobSizeLimit)
@@ -64,9 +72,12 @@ func anUndeclaredSizeFallsBackToTheGeneralCeiling() {
 /// above, and what cannot be seen from there is whether the size an index
 /// record declared ever reaches the transport at all.
 private final class MeteredTransport: HTTPTransporting {
+    /// The body written into every downloaded file.
     private let body: Data
+    /// The size ceilings the transport was handed, in order.
     private let ceilings = Mutex<[Int64]>([])
 
+    /// Creates a transport that downloads `body`.
     init(body: Data) {
         self.body = body
     }
@@ -79,20 +90,24 @@ private final class MeteredTransport: HTTPTransporting {
         (Data("user-token".utf8), Self.ok(request))
     }
 
+    /// Records the ceiling and writes the body to a file, or refuses it when the body exceeds the ceiling.
     func download(
         _ request: URLRequest,
         limitBytes: Int64,
         onProgress: @escaping TransferProgress
     ) async throws -> (URL, HTTPURLResponse) {
         ceilings.withLock { $0.append(limitBytes) }
+
         guard Int64(body.count) <= limitBytes else {
             throw CloudError.oversizedResponse(bytes: body.count, limit: Int(clamping: limitBytes))
         }
+
         let file = try ScratchFile.write(body)
         onProgress(Int64(body.count), Int64(body.count))
         return (file, Self.ok(request))
     }
 
+    /// Fails the call, because a download must always name a ceiling.
     func download(
         _ request: URLRequest,
         onProgress: @escaping TransferProgress
@@ -103,11 +118,13 @@ private final class MeteredTransport: HTTPTransporting {
         throw CloudError.malformedResponse("a download was asked for without a ceiling")
     }
 
+    /// A fake successful response for the request.
     private static func ok(_ request: URLRequest) -> HTTPURLResponse {
         HTTPURLResponse.fake(for: request)
     }
 }
 
+/// A client over the metered transport with a stored device token.
 private func meteredClient(_ transport: MeteredTransport) throws -> CloudClient {
     let secrets = InMemorySecrets()
     try secrets.save("device-token", as: .deviceToken)
@@ -117,6 +134,9 @@ private func meteredClient(_ transport: MeteredTransport) throws -> CloudClient 
     )
 }
 
+/// Downloads a blob with a declared size through the metered transport and
+/// expects the transport to be handed exactly that size as its ceiling and
+/// the file to hold the payload.
 @Test("The size a record declared is the ceiling the download is held to")
 func aDeclaredSizeBecomesTheDownloadCeiling() async throws {
     let payload = Data("the contents of an original".utf8)
@@ -129,12 +149,15 @@ func aDeclaredSizeBecomesTheDownloadCeiling() async throws {
         expecting: Int64(payload.count),
         onProgress: { _, _ in }
     )
+
     defer { try? FileManager.default.removeItem(at: file) }
 
     #expect(try Data(contentsOf: file) == payload)
     #expect(transport.kept == [Int64(payload.count)])
 }
 
+/// Declares 10 bytes for a 4096-byte body and expects `oversizedResponse`
+/// instead of a file.
 @Test("A response running past the declared size is refused rather than written out")
 func aResponsePastTheDeclaredSizeIsRefused() async throws {
     let payload = Data(repeating: 7, count: 4096)
@@ -151,6 +174,8 @@ func aResponsePastTheDeclaredSizeIsRefused() async throws {
     }
 }
 
+/// Downloads a blob without a declared size and expects the transport to be
+/// handed `blobSizeLimit` as the ceiling.
 @Test("A caller with no size to quote still downloads under a ceiling")
 func aBlobWithoutADeclaredSizeIsStillBounded() async throws {
     let payload = Data("a blob fetched by hash alone".utf8)
@@ -158,6 +183,7 @@ func aBlobWithoutADeclaredSizeIsStillBounded() async throws {
     let client = try meteredClient(transport)
 
     let file = try await client.blobFile(hash: ContentHash.blob(payload), name: "doc.pdf")
+
     defer { try? FileManager.default.removeItem(at: file) }
 
     #expect(transport.kept == [CloudClient.blobSizeLimit])
@@ -165,8 +191,10 @@ func aBlobWithoutADeclaredSizeIsStillBounded() async throws {
 
 /// An older adapter implements only the unbounded operations.
 private final class UnboundedAdapter: BlobFetching, HTTPTransporting {
+    /// How many unbounded downloads were started.
     let transfers = Mutex(0)
 
+    /// Counts the unbounded download and writes a one-byte file.
     func download(
         _ request: URLRequest, onProgress: @escaping TransferProgress
     ) async throws -> (URL, HTTPURLResponse) {
@@ -176,22 +204,28 @@ private final class UnboundedAdapter: BlobFetching, HTTPTransporting {
         return (file, HTTPURLResponse.fake(for: request))
     }
 
+    /// Records an issue: a bounded request must not reach this call.
     func blob(hash: String, name: String, verify: Bool) async throws -> Data {
         Issue.record("A bounded request reached blob()")
         return Data()
     }
 
+    /// Records an issue: a bounded request must not start an unbounded transfer.
     func blobFile(hash: String, name: String, onProgress: @escaping TransferProgress) async throws -> URL {
         Issue.record("A bounded request started an unbounded transfer")
         throw CancellationError()
     }
 
+    /// Records an issue: a bounded request must not reach the wire.
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         Issue.record("A bounded request reached the wire")
         throw CancellationError()
     }
 }
 
+/// Calls the bounded `blobFile` and `download` on an adapter that implements
+/// only the unbounded operations and expects `BoundedDownloadUnavailable`
+/// from each, with no unbounded call made.
 @Test("Adapters without a byte ceiling refuse before starting a download")
 func aBoundedCallCannotFallBackToUnboundedIO() async throws {
     let adapter = UnboundedAdapter()
@@ -206,12 +240,16 @@ func aBoundedCallCannotFallBackToUnboundedIO() async throws {
     }
 }
 
+/// Runs `CloudClient.blobFile` with and without a declared size over an
+/// unbounded-only adapter and expects `BoundedDownloadUnavailable` for each.
+/// The only transfer the adapter records is the one made directly on it.
 @Test("Both CloudClient file operations require a bounded transport")
 func bothFileOperationsRequireABoundedTransport() async throws {
     let adapter = UnboundedAdapter()
     let transport: any HTTPTransporting = adapter
     let url = try #require(URL(string: "https://example.invalid/test"))
     let (file, _) = try await transport.download(URLRequest(url: url)) { _, _ in }
+
     defer { try? FileManager.default.removeItem(at: file) }
     #expect(try Data(contentsOf: file) == Data([1]))
     #expect(adapter.transfers.withLock { $0 } == 1)
@@ -230,26 +268,78 @@ func bothFileOperationsRequireABoundedTransport() async throws {
     #expect(adapter.transfers.withLock { $0 } == 1)
 }
 
+/// Finishes a download of 11 bytes against a 10-byte ceiling, with and
+/// without an earlier progress report. Expects `oversizedResponse`, a second
+/// completion ignored, and the downloaded file left in place.
 @Test("The final size is checked before file ownership passes to the caller", arguments: [false, true])
 func finalSizeIsCheckedAndLateCompletionIgnored(refuseOnProgress: Bool) async throws {
     let router = DownloadRouter()
     let session = URLSession(configuration: .ephemeral)
+
     defer { session.invalidateAndCancel() }
+
     let url = try #require(URL(string: "https://example.invalid/test"))
     let task = session.downloadTask(with: url)
     let location = try ScratchFile.write(Data(count: 11))
+
     defer { try? FileManager.default.removeItem(at: location) }
+
     let response = HTTPURLResponse.fake(for: URLRequest(url: url))
 
     await #expect(throws: CloudError.oversizedResponse(bytes: 11, limit: 10)) {
         let _: (URL, HTTPURLResponse) = try await withCheckedThrowingContinuation { continuation in
-            router.register(task.taskIdentifier, ceiling: .init(limitBytes: 10), onProgress: { _, _ in }, outcome: continuation)
+            let registered = router.register(
+                task.taskIdentifier, ceiling: .init(limitBytes: 10), onProgress: { _, _ in }, outcome: continuation)
+            #expect(registered)
+
             if refuseOnProgress {
-                router.urlSession(session, downloadTask: task, didWriteData: 11, totalBytesWritten: 11, totalBytesExpectedToWrite: -1)
+                router.urlSession(
+                    session, downloadTask: task, didWriteData: 11, totalBytesWritten: 11, totalBytesExpectedToWrite: -1)
             }
+
             router.finishFile(task.taskIdentifier, at: location, response: response)
             router.finishFile(task.taskIdentifier, at: location, response: response)
         }
     }
     #expect(FileManager.default.fileExists(atPath: location.path))
+}
+
+/// Runs a download from a task that is already cancelled, on a session whose
+/// delegate queue is suspended so that no callback can be delivered. Expects
+/// the run to finish on its own, as `URLError.cancelled`: a task cancelled
+/// before it was registered is refused at registration and failed in place,
+/// because the `didCompleteWithError` its cancel brings can come before a
+/// waiter is filed, or with none, and so cannot be what wakes the caller.
+@Test("A download cancelled before registration needs no delegate callback")
+func aDownloadCancelledBeforeRegistrationFinishesAlone() async throws {
+    let router = DownloadRouter()
+    let queue = OperationQueue()
+    queue.isSuspended = true
+    let session = URLSession(configuration: .ephemeral, delegate: router, delegateQueue: queue)
+
+    defer {
+        queue.isSuspended = false
+        session.invalidateAndCancel()
+    }
+
+    let completed = Mutex(false)
+    let run = Task {
+        withUnsafeCurrentTask { $0?.cancel() }
+
+        defer { completed.withLock { $0 = true } }
+
+        return try await router.run(
+            URLRequest(url: URL.constant("https://example.invalid/file")),
+            ceiling: DownloadCeiling(limitBytes: 8),
+            onProgress: { _, _ in },
+            in: session
+        )
+    }
+    await until("pre-cancellation to finish without a delegate", within: 2) { completed.withLock { $0 } }
+    queue.isSuspended = false
+    await #expect {
+        _ = try await run.value
+    } throws: { error in
+        (error as? URLError)?.code == .cancelled
+    }
 }

@@ -12,7 +12,9 @@ import Foundation
 /// optional, because a folder's `.content` is often `{}` and an old
 /// notebook's has no `tags` key at all.
 struct DocumentContent: Decodable, Sendable {
+    /// One tag attached to a document.
     struct Tag: Decodable, Sendable {
+        /// The tag text.
         let name: String
     }
 

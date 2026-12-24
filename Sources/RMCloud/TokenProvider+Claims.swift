@@ -27,16 +27,20 @@ extension TokenProvider {
     /// read once when the token was cached, and this is asked on every request.
     static func isUsable(expiring expiry: Date?, heldSince: Date?, at moment: Date) -> Bool {
         if let expiry { return isFresh(expiring: expiry, at: moment) }
+
         guard let heldSince else { return false }
+
         return moment.timeIntervalSince(heldSince) < userTokenLifetime
     }
 
     /// Whether a stored token has enough life left to be worth using.
     static func isFresh(_ token: String, at moment: Date) -> Bool {
         guard let expiry = expiry(of: token) else { return false }
+
         return isFresh(expiring: expiry, at: moment)
     }
 
+    /// Whether a token expiring at `expiry` is still usable at `moment`, allowing for the expiry margin.
     private static func isFresh(expiring expiry: Date, at moment: Date) -> Bool {
         expiry.timeIntervalSince(moment) > expiryMargin
     }
@@ -59,8 +63,10 @@ extension TokenProvider {
         moment(of: "iat", in: token)
     }
 
+    /// Read the date held in the named claim of a token, `nil` when it is absent or the token is not a JWT.
     private static func moment(of claim: String, in token: String) -> Date? {
         guard let claims = JWT.claims(of: token) else { return nil }
+
         // Both spellings turn up in JSON: a whole number and a double.
         let seconds = (claims[claim] as? Double) ?? (claims[claim] as? Int).map(Double.init)
         return seconds.map { Date(timeIntervalSince1970: $0) }
@@ -86,6 +92,7 @@ extension TokenProvider {
         // still answers `nil`. A token that parses without a `level` says
         // something definite: this account has no Connect.
         guard let claims = JWT.claims(of: token) else { return nil }
+
         let level = (claims["level"] as? String).flatMap { $0.isEmpty ? nil : $0 }
 
         // The scopes arrive on one line, space separated; the only one of

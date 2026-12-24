@@ -102,9 +102,11 @@ public enum MetadataWriting {
         var object = try decode(data)
         try raiseVersion(of: &object)
         object["lastModified"] = milliseconds(modified)
+
         if let pageCount, pageCount > 0, let opened = object["lastOpenedPage"] as? Int, opened >= pageCount {
             object["lastOpenedPage"] = pageCount - 1
         }
+
         return try encode(object)
     }
 
@@ -139,7 +141,9 @@ public enum MetadataWriting {
     /// nothing had changed about.
     public static func favorited(_ data: Data, _ isFavorite: Bool, modified: Date) throws -> Data {
         var object = try decode(data)
+
         guard object["pinned"] as? Bool != isFavorite else { return data }
+
         object["pinned"] = isFavorite
         try markEdited(&object, at: modified)
         return try encode(object)
@@ -198,6 +202,7 @@ public enum MetadataWriting {
     /// question.
     private static func markMetadataModified(_ object: inout [String: Any]) {
         guard object["metadatamodified"] != nil else { return }
+
         object["metadatamodified"] = true
     }
 
@@ -216,9 +221,11 @@ public enum MetadataWriting {
     /// document file is expected to.
     private static func raiseVersion(of object: inout [String: Any]) throws {
         guard let version = object["version"] as? Int else { return }
+
         guard version < Int.max else {
             throw CloudError.malformedResponse("metadata version cannot be incremented")
         }
+
         object["version"] = version + 1
     }
 
@@ -229,13 +236,16 @@ public enum MetadataWriting {
         String(ContentTagWriting.milliseconds(date))
     }
 
+    /// Parse metadata JSON into a dictionary, rejecting anything that is not an object.
     private static func decode(_ data: Data) throws -> [String: Any] {
         guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw CloudError.malformedResponse("metadata is not a JSON object")
         }
+
         return object
     }
 
+    /// Serialise metadata JSON with sorted keys so equal content gives equal bytes.
     private static func encode(_ object: [String: Any]) throws -> Data {
         // Sorted keys are not cosmetic here: the storage is content-addressed,
         // a dictionary's order is not stable between runs, and without this

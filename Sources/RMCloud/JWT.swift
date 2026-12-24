@@ -20,6 +20,7 @@ public enum JWT {
     /// `nil` when the string is not a JWT or its base64url does not decode.
     public static func payload(of token: String) -> Data? {
         let parts = token.split(separator: ".", maxSplits: 3, omittingEmptySubsequences: false)
+
         guard parts.count == 3, parts.allSatisfy({ !$0.isEmpty }) else { return nil }
 
         // base64url without padding — as in every JWT.
@@ -33,6 +34,7 @@ public enum JWT {
     /// The payload as a claims dictionary; `nil` when it is not a JSON object.
     public static func claims(of token: String) -> [String: Any]? {
         guard let payload = payload(of: token) else { return nil }
+
         return (try? JSONSerialization.jsonObject(with: payload)) as? [String: Any]
     }
 }

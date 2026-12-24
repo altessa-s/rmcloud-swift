@@ -3,11 +3,12 @@
 // found in the LICENSE file.
 
 import Foundation
-#if canImport(FoundationNetworking)
-import FoundationNetworking
-#endif
 import RedactLog
 import Synchronization
+
+#if canImport(FoundationNetworking)
+    import FoundationNetworking
+#endif
 
 /// One frame off the push channel, in this package's own words.
 ///
@@ -16,11 +17,14 @@ import Synchronization
 /// anything standing in for the socket would have to conjure up a Foundation
 /// type it cannot construct. A two-case enum is the whole of what the channel
 /// carries instead.
+///
 /// Frozen, for the reason given on `CloudError`: this framework ships in lockstep
 /// with whatever links it, and an exhaustive `switch` in a consumer is the point.
 @frozen
 public enum NotificationFrame: Sendable, Equatable {
+    /// A frame carrying UTF-8 text.
     case text(String)
+    /// A frame carrying raw bytes.
     case binary(Data)
 
     /// The bytes, whichever way they arrived.
@@ -41,21 +45,22 @@ public enum NotificationFrame: Sendable, Equatable {
     }
 }
 
-// Equality spelled out rather than synthesised.
-//
-// `@frozen` lets a consumer compare two values directly, through the witness
-// the compiler derives — and that witness is internal, so it is absent from
-// this module's symbol table when RMCloud is linked as a binary framework.
-// The reference resolves in a release build, where the comparison is inlined,
-// and fails to link in a debug one. Declaring `==` here puts the comparison
-// behind an exported symbol, which costs nothing and keeps `@frozen`: a new
-// case must still break a consumer's build rather than fall into an
-// `@unknown default`.
+/// Equality spelled out rather than synthesised.
+///
+/// `@frozen` lets a consumer compare two values directly, through the witness
+/// the compiler derives — and that witness is internal, so it is absent from
+/// this module's symbol table when RMCloud is linked as a binary framework.
+/// The reference resolves in a release build, where the comparison is inlined,
+/// and fails to link in a debug one. Declaring `==` here puts the comparison
+/// behind an exported symbol, which costs nothing and keeps `@frozen`: a new
+/// case must still break a consumer's build rather than fall into an
+/// `@unknown default`.
 extension NotificationFrame {
+    /// Compare two frames by kind and payload.
     public static func == (lhs: NotificationFrame, rhs: NotificationFrame) -> Bool {
         switch (lhs, rhs) {
-        case let (.text(left), .text(right)): left == right
-        case let (.binary(left), .binary(right)): left == right
+        case (.text(let left), .text(let right)): left == right
+        case (.binary(let left), .binary(let right)): left == right
         default: false
         }
     }
@@ -141,13 +146,17 @@ func awaitPong(from probe: some HandshakePinging) async throws {
         try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in
             probe.sendPing { error in
                 let first = answered.withLock { was -> Bool in
+
                     defer { was = true }
+
                     return !was
                 }
+
                 guard first else {
                     Log.cloud.notice("ping answered twice; the second answer was dropped")
                     return
                 }
+
                 if let error { done.resume(throwing: error) } else { done.resume() }
             }
         }
@@ -156,6 +165,7 @@ func awaitPong(from probe: some HandshakePinging) async throws {
     }
 }
 
+/// A web socket opened through `URLSession`, or through SwiftNIO on Linux.
 public struct URLSessionWebSocket: WebSocketConnecting {
     /// Internal rather than private for the reason `URLSessionTransport.session`
     /// is: which session the handshake runs on is the one thing about it a test
@@ -185,29 +195,32 @@ public struct URLSessionWebSocket: WebSocketConnecting {
     /// the contents were never what a wake rested on.
     public static let frameLimit = 1 << 20
 
+    /// Open the socket for `request` and return the receiving end.
     public func connect(to request: URLRequest) async throws -> any WebSocketReceiving {
         #if os(Linux)
-        return try await NIOWebSocketConnector().connect(to: request)
+            return try await NIOWebSocketConnector().connect(to: request)
         #elseif os(Windows)
-        // Windows has no `URLSessionWebSocketTask`, and the NIO socket needs a
-        // TLS stack that does not build there — swift-nio-ssl refuses the
-        // platform outright. Said once, here, instead of a socket that fails
-        // in a way the reconnect loop would keep repeating.
-        throw CloudError.unsupportedOnThisPlatform("the notification socket")
+            // Windows has no `URLSessionWebSocketTask`, and the NIO socket needs a
+            // TLS stack that does not build there — swift-nio-ssl refuses the
+            // platform outright. Said once, here, instead of a socket that fails
+            // in a way the reconnect loop would keep repeating.
+            throw CloudError.unsupportedOnThisPlatform("the notification socket")
         #else
-        let task = session.webSocketTask(with: request)
-        task.maximumMessageSize = Self.frameLimit
-        task.resume()
-        let socket = Socket(task: task)
-        do {
-            try await awaitPong(from: socket)
-        } catch {
-            // Read the response before cancelling: cancelling replaces it.
-            let refusal = Self.refusal(error, response: task.response)
-            task.cancel(with: .abnormalClosure, reason: nil)
-            throw refusal
-        }
-        return socket
+            let task = session.webSocketTask(with: request)
+            task.maximumMessageSize = Self.frameLimit
+            task.resume()
+            let socket = Socket(task: task)
+
+            do {
+                try await awaitPong(from: socket)
+            } catch {
+                // Read the response before cancelling: cancelling replaces it.
+                let refusal = Self.refusal(error, response: task.response)
+                task.cancel(with: .abnormalClosure, reason: nil)
+                throw refusal
+            }
+
+            return socket
         #endif
     }
 
@@ -227,8 +240,10 @@ public struct URLSessionWebSocket: WebSocketConnecting {
             if let urlError = error as? URLError {
                 return transportFailure(urlError)
             }
+
             return error
         }
+
         // No refusal in the status means the server was willing and the upgrade
         // failed anyway. Whatever went wrong, the status is not the story.
         return CloudError.fromHTTP(http) ?? error
@@ -239,32 +254,36 @@ public struct URLSessionWebSocket: WebSocketConnecting {
     /// so in the type system. The unchecked conformance is that documented
     /// promise and nothing else: this wrapper holds no state of its own.
     #if canImport(Darwin)
-    private struct Socket: WebSocketReceiving, HandshakePinging, @unchecked Sendable {
-        let task: URLSessionWebSocketTask
+        private struct Socket: WebSocketReceiving, HandshakePinging, @unchecked Sendable {
+            /// The underlying system task.
+            let task: URLSessionWebSocketTask
 
-        func sendPing(_ answer: @escaping @Sendable ((any Error)?) -> Void) {
-            task.sendPing(pongReceiveHandler: answer)
-        }
+            /// Send a ping and call `answer` with the pong result.
+            func sendPing(_ answer: @escaping @Sendable ((any Error)?) -> Void) {
+                task.sendPing(pongReceiveHandler: answer)
+            }
 
-        /// The keepalive, which is the handshake's own wait asked again later.
-        func ping() async throws {
-            try await awaitPong(from: self)
-        }
+            /// The keepalive, which is the handshake's own wait asked again later.
+            func ping() async throws {
+                try await awaitPong(from: self)
+            }
 
-        func receive() async throws -> NotificationFrame {
-            switch try await task.receive() {
-            case .string(let text): .text(text)
-            case .data(let raw): .binary(raw)
-            // A frame of a kind Foundation has learned about and we have not.
-            // Reported empty rather than refused: an unread frame already
-            // means "something changed", which is all a frame is trusted for.
-            @unknown default: .binary(Data())
+            /// Wait for the next frame and map it to a `NotificationFrame`.
+            func receive() async throws -> NotificationFrame {
+                switch try await task.receive() {
+                case .string(let text): .text(text)
+                case .data(let raw): .binary(raw)
+                // A frame of a kind Foundation has learned about and we have not.
+                // Reported empty rather than refused: an unread frame already
+                // means "something changed", which is all a frame is trusted for.
+                @unknown default: .binary(Data())
+                }
+            }
+
+            /// Close the connection with a going-away code.
+            func cancel() {
+                task.cancel(with: .goingAway, reason: nil)
             }
         }
-
-        func cancel() {
-            task.cancel(with: .goingAway, reason: nil)
-        }
-    }
     #endif
 }

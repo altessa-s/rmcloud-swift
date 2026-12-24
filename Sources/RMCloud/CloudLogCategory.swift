@@ -14,12 +14,14 @@ import RedactLog
 /// The raw value is a contract with whoever reads a log:
 /// `log stream --predicate 'category == "cloud"'` is written down in notes that
 /// predate this file. Spelled out for that reason.
-public extension LogCategory {
-    static let cloud = LogCategory(rawValue: "cloud")
+extension LogCategory {
+    /// The category under which this library logs.
+    public static let cloud = LogCategory(rawValue: "cloud")
 }
 
 /// Sugar, and the reason every line in this package still reads
 /// `Log.cloud.debug(…)` after the categories stopped being an enum.
-public extension Log {
-    static var cloud: LogChannel { logger(.cloud) }
+extension Log {
+    /// The channel for this library's log messages.
+    public static var cloud: LogChannel { logger(.cloud) }
 }

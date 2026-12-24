@@ -11,14 +11,18 @@ import RedactLog
 /// protocol is unofficial: new paths are added here only after being verified
 /// on a live account through `rmctl`.
 public struct CloudEndpoints: Sendable, Equatable {
+    /// The host used for authentication and registration.
     public var authHost: URL
+    /// The host used for sync and blob storage.
     public var syncHost: URL
 
+    /// Create endpoints from the two hosts.
     public init(authHost: URL, syncHost: URL) {
         self.authHost = authHost
         self.syncHost = syncHost
     }
 
+    /// The reMarkable cloud as shipped.
     public static let production = CloudEndpoints(
         authHost: URL.constant("https://webapp-prod.cloud.remarkable.engineering"),
         syncHost: URL.constant("https://internal.cloud.remarkable.com")
@@ -48,16 +52,20 @@ public struct CloudEndpoints: Sendable, Equatable {
         _ environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> CloudEndpoints {
         var endpoints = production
+
         if let all = override(environment["RMCLOUD_HOST"]) {
             endpoints.authHost = all
             endpoints.syncHost = all
         }
+
         if let auth = override(environment["RMCLOUD_AUTH_HOST"]) {
             endpoints.authHost = auth
         }
+
         if let sync = override(environment["RMCLOUD_SYNC_HOST"]) {
             endpoints.syncHost = sync
         }
+
         return endpoints
     }
 
@@ -72,20 +80,24 @@ public struct CloudEndpoints: Sendable, Equatable {
     /// made the connection.
     private static func override(_ value: String?) -> URL? {
         guard let value, !value.isEmpty else { return nil }
+
         guard let url = URL(string: value),
-              let scheme = url.scheme?.lowercased(),
-              let host = url.host()?.lowercased()
+            let scheme = url.scheme?.lowercased(),
+            let host = url.host()?.lowercased()
         else {
             Log.cloud.error("ignoring a host override that is not a URL")
             return nil
         }
+
         let loopback = ["localhost", "127.0.0.1", "::1"]
+
         guard scheme == "https" || (scheme == "http" && loopback.contains(host)) else {
             Log.cloud.error(
                 "ignoring host override \(host, .public): only HTTPS, or HTTP on the loopback"
             )
             return nil
         }
+
         return url
     }
 
@@ -138,9 +150,11 @@ public struct CloudEndpoints: Sendable, Equatable {
     /// one.
     public static func tectonic(region: String) -> URL? {
         let label = region.lowercased()
+
         guard (2...8).contains(label.count), label.allSatisfy({ $0.isLetter && $0.isASCII }) else {
             return nil
         }
+
         return URL(string: "https://\(label).tectonic.remarkable.com")
     }
 
@@ -154,11 +168,13 @@ public struct CloudEndpoints: Sendable, Equatable {
     /// address at all. Only reMarkable's own two domains are accepted.
     public static func trustedHost(named value: String) -> URL? {
         let name = value.trimmingCharacters(in: .whitespaces).lowercased()
+
         guard !name.isEmpty, name.count <= 253,
-              !name.contains("/"), !name.contains(":"), !name.contains("@"),
-              name.allSatisfy({ $0.isLetter && $0.isASCII || $0.isNumber || $0 == "." || $0 == "-" }),
-              Self.trustedDomains.contains(where: { name.hasSuffix($0) }),
-              let url = URL(string: "https://\(name)"), url.host() == name
+            !name.contains("/"), !name.contains(":"), !name.contains("@"),
+            name.allSatisfy({ $0.isLetter && $0.isASCII || $0.isNumber || $0 == "." || $0 == "-" }),
+
+            Self.trustedDomains.contains(where: { name.hasSuffix($0) }),
+            let url = URL(string: "https://\(name)"), url.host() == name
         else { return nil }
         return url
     }
@@ -190,22 +206,25 @@ public struct CloudEndpoints: Sendable, Equatable {
     /// Frozen, for the reason given on `CloudError`.
     @frozen
     public enum RootVersion: Sendable, CaseIterable {
+        /// The older root format.
         case v3
+        /// The newer root format.
         case v4
     }
 }
 
-// Equality spelled out rather than synthesised.
-//
-// `@frozen` lets a consumer compare two values directly, through the witness
-// the compiler derives — and that witness is internal, so it is absent from
-// this module's symbol table when RMCloud is linked as a binary framework.
-// The reference resolves in a release build, where the comparison is inlined,
-// and fails to link in a debug one. Declaring `==` here puts the comparison
-// behind an exported symbol, which costs nothing and keeps `@frozen`: a new
-// case must still break a consumer's build rather than fall into an
-// `@unknown default`.
+/// Equality spelled out rather than synthesised.
+///
+/// `@frozen` lets a consumer compare two values directly, through the witness
+/// the compiler derives — and that witness is internal, so it is absent from
+/// this module's symbol table when RMCloud is linked as a binary framework.
+/// The reference resolves in a release build, where the comparison is inlined,
+/// and fails to link in a debug one. Declaring `==` here puts the comparison
+/// behind an exported symbol, which costs nothing and keeps `@frozen`: a new
+/// case must still break a consumer's build rather than fall into an
+/// `@unknown default`.
 extension CloudEndpoints.RootVersion {
+    /// Compare two root versions.
     public static func == (lhs: CloudEndpoints.RootVersion, rhs: CloudEndpoints.RootVersion) -> Bool {
         switch (lhs, rhs) {
         case (.v3, .v3), (.v4, .v4): true
@@ -228,8 +247,9 @@ extension CloudEndpoints.RootVersion {
 /// two collide in any module that can see both — which a test with
 /// `@testable import RMCloud` can — and there is no reason for a spelling this
 /// small to be visible past the three literals that use it.
-private extension URL {
-    static func constant(
+extension URL {
+    /// Build a URL from a literal, trapping on a malformed one.
+    fileprivate static func constant(
         _ text: String,
         file: StaticString = #fileID,
         line: UInt = #line
@@ -237,6 +257,7 @@ private extension URL {
         guard let url = URL(string: text) else {
             preconditionFailure("not a URL: \(text)", file: file, line: line)
         }
+
         return url
     }
 }

@@ -24,6 +24,7 @@
 /// fail at run time — it reads nothing, finds no device token, and presents itself
 /// to the user as an account that has quietly disconnected. Spelled out for that
 /// reason, including where the string matches the case's own name.
+///
 /// Frozen, for the reason given on `CloudError`: this framework ships in lockstep
 /// with whatever links it, and an exhaustive `switch` in a consumer is the point.
 @frozen
@@ -38,17 +39,18 @@ public enum CloudSecret: String, Sendable, CaseIterable {
     case userToken = "userToken"
 }
 
-// Equality spelled out rather than synthesised.
-//
-// `@frozen` lets a consumer compare two values directly, through the witness
-// the compiler derives — and that witness is internal, so it is absent from
-// this module's symbol table when RMCloud is linked as a binary framework.
-// The reference resolves in a release build, where the comparison is inlined,
-// and fails to link in a debug one. Declaring `==` here puts the comparison
-// behind an exported symbol, which costs nothing and keeps `@frozen`: a new
-// case must still break a consumer's build rather than fall into an
-// `@unknown default`.
+/// Equality spelled out rather than synthesised.
+///
+/// `@frozen` lets a consumer compare two values directly, through the witness
+/// the compiler derives — and that witness is internal, so it is absent from
+/// this module's symbol table when RMCloud is linked as a binary framework.
+/// The reference resolves in a release build, where the comparison is inlined,
+/// and fails to link in a debug one. Declaring `==` here puts the comparison
+/// behind an exported symbol, which costs nothing and keeps `@frozen`: a new
+/// case must still break a consumer's build rather than fall into an
+/// `@unknown default`.
 extension CloudSecret {
+    /// Compare two secrets by raw value.
     public static func == (lhs: CloudSecret, rhs: CloudSecret) -> Bool {
         lhs.rawValue == rhs.rawValue
     }
@@ -71,8 +73,11 @@ extension CloudSecret {
 /// none of them would have been clearer for spelling out which enum it meant. So
 /// the selectors here are distinct instead, and the ambiguity cannot arise.
 public protocol CloudSecretStoring: Sendable {
+    /// Read a stored secret, `nil` when there is none.
     func secret(_ which: CloudSecret) throws -> String?
+    /// Store `value` under `which`.
     func save(_ value: String, as which: CloudSecret) throws
+    /// Remove the stored secret.
     func forget(_ which: CloudSecret) throws
 }
 // swiftlint:enable redundant_string_enum_value

@@ -3,12 +3,14 @@
 // found in the LICENSE file.
 
 import Foundation
-#if canImport(FoundationNetworking)
-import FoundationNetworking
-#endif
-@testable import RMCloud
 import Synchronization
 import Testing
+
+@testable import RMCloud
+
+#if canImport(FoundationNetworking)
+    import FoundationNetworking
+#endif
 
 // The production transport with a server under it.
 //
@@ -26,17 +28,20 @@ import Testing
 
 // MARK: - What a small request does with what it is handed
 
-// `send` reads the whole body into memory and then measures it. Thirty-two
-// megabytes is a line drawn far past anything the protocol has ever sent, and
-// until now only a double had ever crossed it — which proved the client's
-// reaction and not the transport's rule. This one crosses it for real.
+/// Serves a body one byte over `bodyLimit` through a live session and expects
+/// `oversizedResponse`. Thirty-two megabytes is far past anything the protocol
+/// sends, and only a double had crossed it before, which proved the client's
+/// reaction and not the transport's rule.
 @Test("A body past the ceiling is refused rather than carried upwards")
 func aBodyPastTheCeilingIsRefused() async throws {
     let server = try ScriptedServer()
+
     defer { server.stop() }
+
     let over = URLSessionTransport.bodyLimit + 1
     let url = server.expect(.init(chunks: [Data(count: over)]))
     let session = server.session()
+
     defer { session.finishTasksAndInvalidate() }
 
     await #expect(throws: CloudError.oversizedResponse(bytes: over, limit: URLSessionTransport.bodyLimit)) {
@@ -44,6 +49,9 @@ func aBodyPastTheCeilingIsRefused() async throws {
     }
 }
 
+/// Checks an oversized 503 body through `checkedResponse` and expects
+/// `oversizedResponse`, with the logging callback first told the status and the
+/// body size.
 @Test("An oversized buffered response reaches the wire log before it is refused")
 func oversizedResponseIsLogged() {
     let request = URLRequest(url: URL.constant("https://sync.invalid/blob"))
@@ -62,14 +70,17 @@ func oversizedResponseIsLogged() {
     #expect(recordedSize == over)
 }
 
-// A body one byte under is the other half of the same rule: a ceiling that
-// refuses everything is not a ceiling.
+/// Serves a body of exactly `bodyLimit` bytes and expects the whole body with
+/// status 200, since a ceiling that refuses everything is not a ceiling.
 @Test("A body at the ceiling is still answered")
 func aBodyAtTheCeilingIsAnswered() async throws {
     let server = try ScriptedServer()
+
     defer { server.stop() }
+
     let url = server.expect(.init(chunks: [Data(count: URLSessionTransport.bodyLimit)]))
     let session = server.session()
+
     defer { session.finishTasksAndInvalidate() }
 
     let (data, response) = try await URLSessionTransport(session: session).send(URLRequest(url: url))
@@ -77,23 +88,29 @@ func aBodyAtTheCeilingIsAnswered() async throws {
     #expect(response.statusCode == 200)
 }
 
-// Invalid HTTP bytes fail in URLSession before a response object can be delivered.
-// The Apple-only synthetic response tests separately cover the defensive cast.
-// Plain text can be accepted as an HTTP/0.9 body, so use an invalid HTTP/1.1
-// status line to require a parsing failure on every backend.
+/// A reply with an invalid HTTP/1.1 status line. Invalid HTTP bytes fail in
+/// URLSession before a response object exists, and plain text could be accepted
+/// as an HTTP/0.9 body, so only a bad status line forces a parsing failure on
+/// every backend. The Apple-only synthetic response tests cover the cast.
 private let invalidHTTPReply = Data("HTTP/1.1 not-a-status\r\n\r\na reply".utf8)
 
+/// Sends a request to a server that does not answer in HTTP and expects a
+/// transport error from the request transport.
 @Test("A reply that never becomes HTTP is refused by the request transport")
 func invalidHTTPBytesAreRefused() async throws {
     let server = try ScriptedServer()
+
     defer { server.stop() }
+
     let url = server.expect(.init(isHTTP: false, chunks: []))
     let session = server.session()
+
     defer { session.finishTasksAndInvalidate() }
 
     let error = await #expect(throws: CloudError.self) {
         _ = try await URLSessionTransport(session: session).send(URLRequest(url: url))
     }
+
     guard case .transport = error else {
         Issue.record("a reply with no HTTP answer came back as \(String(describing: error))")
         return
@@ -111,22 +128,26 @@ struct DownloadDelegateTests {
     /// Eight chunks, so that "reported more than once" is a thing the handler
     /// can actually offer.
     static let chunk = 64 << 10
+    /// The pieces of the body the server sends.
     static let chunks = Array(repeating: Data(count: chunk), count: 8)
+    /// The total length of the body, in bytes.
     static let bodyLength = Int64(chunk * 8)
 
-    // The third of the three operations, and the one whose cancellation nobody
-    // had ever asked about. `send` and `upload` are covered next door; this one
-    // hands its task to `withTaskCancellationHandler` in a different file and a
-    // different type, and a handler that stops cancelling is invisible — the
-    // caller returns either way, having merely stopped waiting, while the bytes
-    // go on arriving into the extension's container.
+    /// Starts a download against a parked server, cancels the task and expects
+    /// the server to see the connection stop and the caller to get a cancelled
+    /// `URLError`. This is the one operation whose cancellation handler lives in a
+    /// different type, and a broken one is invisible because the caller returns
+    /// either way while the bytes keep arriving.
     @Test("A download the caller gave up on is taken off the wire")
     func aCancelledDownloadIsTakenOffTheWire() async throws {
         let server = try ScriptedServer()
+
         defer { server.stop() }
+
         let url = server.expect(.init(parks: true))
         let router = DownloadRouter()
         let session = server.session(delegate: router)
+
         defer { session.finishTasksAndInvalidate() }
 
         let asking = Task {
@@ -145,15 +166,17 @@ struct DownloadDelegateTests {
         #expect((error as? URLError)?.code == .cancelled)
     }
 
-    // The ceiling is not a check on a finished file — `blobFile` already had one
-    // of those, and a file that has been written is a container that has already
-    // been filled. It is a refusal made while the bytes are still coming, and
-    // the only way a delegate refuses is by taking the task down. Left out, the
-    // caller gets its error and the download carries on behind it to the end.
+    /// Serves an undeclared body of eight chunks against a ceiling just over one
+    /// chunk, with the server stalling after the second. Expects `oversizedResponse`
+    /// naming the limit, the server to see the stop and not all chunks delivered.
+    /// The ceiling is checked while bytes arrive, since a check on a finished file
+    /// comes after the container is already filled.
     @Test("A body running past the ceiling is refused and the bytes stopped")
     func aBodyRunningPastTheCeilingIsStopped() async throws {
         let server = try ScriptedServer()
+
         defer { server.stop() }
+
         // Undeclared, so the refusal can only come from what actually arrived.
         // The ceiling is crossed by the second piece; after it the server
         // holds the rest until the refusal lands, so the assertion below is
@@ -164,6 +187,7 @@ struct DownloadDelegateTests {
         )
         let router = DownloadRouter()
         let session = server.session(delegate: router)
+
         defer { session.finishTasksAndInvalidate() }
 
         let limit = Int64(Self.chunk) + 1
@@ -175,6 +199,7 @@ struct DownloadDelegateTests {
                 in: session
             )
         }
+
         guard case .oversizedResponse(let bytes, let refusedAt) = error else {
             Issue.record("an overrunning body came back as \(String(describing: error))")
             return
@@ -189,16 +214,20 @@ struct DownloadDelegateTests {
         )
     }
 
-    // The declared length is read for one reason: it makes the refusal free.
-    // Ignored, the ceiling still holds — but only after a ceiling's worth of a
-    // body nobody wants has been written to disk.
+    /// Serves eight chunks with a declared length over a ceiling of two chunks and
+    /// expects `oversizedResponse` naming the declared length, with no progress
+    /// reported. Only the declaration can account for the refusal, so it makes the
+    /// refusal free.
     @Test("A declared length past the ceiling is refused before any of it arrives")
     func aDeclaredLengthIsRefusedBeforeTheBody() async throws {
         let server = try ScriptedServer()
+
         defer { server.stop() }
+
         let url = server.expect(.init(chunks: Self.chunks))
         let router = DownloadRouter()
         let session = server.session(delegate: router)
+
         defer { session.finishTasksAndInvalidate() }
 
         let reports = Mutex<[(Int64, Int64)]>([])
@@ -220,17 +249,19 @@ struct DownloadDelegateTests {
         #expect(reports.withLock { $0 }.isEmpty, "a refused download still drove a progress bar")
     }
 
-    // The bar next to the file in Finder is the whole reason downloads are not
-    // just `send` with a bigger buffer. One report at the end would satisfy any
-    // assertion about the final value and would be exactly the behaviour this
-    // path was written to avoid.
+    /// Downloads eight chunks and expects more than one progress report, counts
+    /// that never go backwards, a final count of the whole body and the declared
+    /// length in every report.
     @Test("A download reports its progress while it arrives, not once at the end")
     func aDownloadReportsWhileItArrives() async throws {
         let server = try ScriptedServer()
+
         defer { server.stop() }
+
         let url = server.expect(.init(chunks: Self.chunks))
         let router = DownloadRouter()
         let session = server.session(delegate: router)
+
         defer { session.finishTasksAndInvalidate() }
 
         let reports = Mutex<[(Int64, Int64)]>([])
@@ -240,6 +271,7 @@ struct DownloadDelegateTests {
             onProgress: { written, expected in reports.withLock { $0.append((written, expected)) } },
             in: session
         )
+
         defer { try? FileManager.default.removeItem(at: file) }
 
         let seen = reports.withLock { $0 }
@@ -249,16 +281,19 @@ struct DownloadDelegateTests {
         #expect(seen.allSatisfy { $0.1 == Self.bodyLength }, "the declared length was not passed on")
     }
 
-    // A length nobody declared arrives as `-1`, and a progress bar handed `-1`
-    // to fill up to is a progress bar drawn backwards. The floor is the whole of
-    // what the caller is promised: no total, rather than a nonsensical one.
+    /// Downloads a body with no declared length and expects every progress report
+    /// to carry a total of 0 instead of -1, and the final count to be the whole
+    /// body.
     @Test("An undeclared length is reported as no total rather than as a negative one")
     func anUndeclaredLengthIsReportedAsNoTotal() async throws {
         let server = try ScriptedServer()
+
         defer { server.stop() }
+
         let url = server.expect(.init(declaresLength: false, chunks: Self.chunks))
         let router = DownloadRouter()
         let session = server.session(delegate: router)
+
         defer { session.finishTasksAndInvalidate() }
 
         let reports = Mutex<[(Int64, Int64)]>([])
@@ -268,6 +303,7 @@ struct DownloadDelegateTests {
             onProgress: { written, expected in reports.withLock { $0.append((written, expected)) } },
             in: session
         )
+
         defer { try? FileManager.default.removeItem(at: file) }
 
         let seen = reports.withLock { $0 }
@@ -276,19 +312,21 @@ struct DownloadDelegateTests {
         #expect(seen.last?.0 == Self.bodyLength)
     }
 
-    // `URLSession` stages the download in a file of its own and deletes it the
-    // moment `didFinishDownloadingTo` returns. The caller is handed the URL
-    // some way after that — it is a continuation resumed from inside that
-    // method — so a download that forgot to claim the file hands back a path to
-    // nothing, and does it intermittently, which is worse.
+    /// Downloads a small body, waits 200 ms and expects status 200 and a file
+    /// that still exists and holds the body. URLSession deletes its staged file
+    /// when `didFinishDownloadingTo` returns, so a download that did not claim the
+    /// file would hand back a path to nothing, only sometimes.
     @Test("A finished download hands over a file that outlives the delegate")
     func aFinishedDownloadHandsOverAFileThatLives() async throws {
         let server = try ScriptedServer()
+
         defer { server.stop() }
+
         let body = Data("the contents of an original".utf8)
         let url = server.expect(.init(chunks: [body]))
         let router = DownloadRouter()
         let session = server.session(delegate: router)
+
         defer { session.finishTasksAndInvalidate() }
 
         let (file, response) = try await router.run(
@@ -297,6 +335,7 @@ struct DownloadDelegateTests {
             onProgress: { _, _ in },
             in: session
         )
+
         defer { try? FileManager.default.removeItem(at: file) }
 
         // Slept rather than polled: what is waited for is the staged file being
@@ -310,21 +349,26 @@ struct DownloadDelegateTests {
         #expect(try Data(contentsOf: file) == body)
     }
 
-    // A socket cannot synthesize a non-HTTP URLResponse: URLSession can accept
-    // garbage or an empty reply as a download. Closing before the declared body
-    // arrives makes the reply unusable on every backend.
+    /// Serves a 100-byte Content-Length with a 10-byte body and expects a
+    /// transport error from the download router. A socket cannot make a non-HTTP
+    /// `URLResponse`, and closing before the declared body arrives makes the
+    /// reply unusable on every backend.
     @Test("A reply that breaks off in the body is refused by the download transport")
     func aDownloadBodyThatBreaksOffIsRefused() async throws {
         let server = try ScriptedServer()
+
         defer { server.stop() }
-        let url = server.expect(.init(
-            status: 200,
-            isHTTP: true,
-            chunks: [Data("short body".utf8)],
-            headers: ["Content-Length": "100"]
-        ))
+
+        let url = server.expect(
+            .init(
+                status: 200,
+                isHTTP: true,
+                chunks: [Data("short body".utf8)],
+                headers: ["Content-Length": "100"]
+            ))
         let router = DownloadRouter()
         let session = server.session(delegate: router)
+
         defer { session.finishTasksAndInvalidate() }
 
         let error = await #expect(throws: CloudError.self) {
@@ -335,6 +379,7 @@ struct DownloadDelegateTests {
                 in: session
             )
         }
+
         guard case .transport = error else {
             Issue.record("a download with an incomplete body came back as \(String(describing: error))")
             return
@@ -365,13 +410,18 @@ private func settled<T: Sendable>(_ task: Task<T, any Error>) async -> (any Erro
     return held.withLock { $0.error }
 }
 
+/// Uploads a file to a server that answers with a body one byte over
+/// `bodyLimit` and expects `oversizedResponse`.
 @Test("File uploads apply the in-memory limit to their reply")
 func uploadReplySizeLimit() async throws {
     let server = try ScriptedServer()
+
     defer { server.stop() }
+
     let over = URLSessionTransport.bodyLimit + 1
     let url = server.expect(.init(chunks: [Data(count: over)]))
     let file = try ScratchFile.write(Data([1]))
+
     defer { try? FileManager.default.removeItem(at: file) }
 
     var request = URLRequest(url: url)

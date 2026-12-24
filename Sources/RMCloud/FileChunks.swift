@@ -21,6 +21,7 @@ enum FileChunks {
     /// Hand every chunk of `file` to `body`, in order, until the end.
     static func forEach(in file: URL, ofSize size: Int, _ body: (Data) throws -> Void) throws {
         let handle = try FileHandle(forReadingFrom: file)
+
         defer { try? handle.close() }
 
         while let chunk = try handle.read(upToCount: size), !chunk.isEmpty {

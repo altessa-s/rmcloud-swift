@@ -27,10 +27,15 @@ import Foundation
 /// the service began saying something else is cheaper than learning it from
 /// somebody whose files are gone.
 struct RootAdvisory: Sendable, Equatable {
+    /// The schema version the server reports.
     var schemaVersion: Int?
+    /// What the server says to do with deleted immutable records.
     var deletedImmutableAction: String?
+    /// The number of parallel network jobs the server suggests.
     var maxNetworkJobs: Int?
+    /// Whether the server says some blobs are missing.
     var hasMissingHashes: Bool?
+    /// How many missing hashes the server lists.
     var missingHashes: Int?
     /// Not obeyed either: the transport is the system's, and which protocol it
     /// speaks is negotiated below this client. Read so that the day the
@@ -47,9 +52,10 @@ struct RootAdvisory: Sendable, Equatable {
     /// comparison ignores case.
     var isOrdinary: Bool {
         let familiarSchema = schemaVersion.map { $0 == 3 || $0 == 4 } ?? true
-        let familiarAction = deletedImmutableAction.map { action in
-            Self.familiarActions.contains { $0.caseInsensitiveCompare(action) == .orderedSame }
-        } ?? true
+        let familiarAction =
+            deletedImmutableAction.map { action in
+                Self.familiarActions.contains { $0.caseInsensitiveCompare(action) == .orderedSame }
+            } ?? true
         return familiarSchema && familiarAction
             && maxNetworkJobs == nil
             && hasMissingHashes != true
@@ -75,46 +81,59 @@ struct RootAdvisory: Sendable, Equatable {
     func remarks(since previous: RootAdvisory?) -> [String] {
         guard let previous else { return description }
         guard self != previous else { return [] }
+
         var remarks: [String] = []
+
         if schemaVersion != previous.schemaVersion {
             remarks.append("schema \(Self.spell(previous.schemaVersion)) → \(Self.spell(schemaVersion))")
         }
+
         if deletedImmutableAction != previous.deletedImmutableAction {
             remarks.append(
                 "deletedImmutableAction \(Self.spell(previous.deletedImmutableAction))"
                     + " → \(Self.spell(deletedImmutableAction))"
             )
         }
+
         if maxNetworkJobs != previous.maxNetworkJobs {
             remarks.append(
                 "maxNetworkJobs \(Self.spell(previous.maxNetworkJobs)) → \(Self.spell(maxNetworkJobs))"
                     + " (not followed: this client keeps its own ceiling)"
             )
         }
+
         if hasMissingHashes != previous.hasMissingHashes || missingHashes != previous.missingHashes {
             remarks.append(missingHashesRemark)
         }
+
         if disableHTTP2 != previous.disableHTTP2 {
             remarks.append(
                 "disableHTTP2 \(Self.spell(previous.disableHTTP2)) → \(Self.spell(disableHTTP2))"
                     + " (not followed: the system transport negotiates the protocol)"
             )
         }
+
         return remarks
     }
 
     /// Everything this pointer says, for the first sighting.
     private var description: [String] {
         var lines: [String] = []
+
         if let schemaVersion { lines.append("schema \(schemaVersion)") }
+
         if let deletedImmutableAction { lines.append("deletedImmutableAction \(deletedImmutableAction)") }
+
         if let maxNetworkJobs {
             lines.append("maxNetworkJobs \(maxNetworkJobs) (not followed: this client keeps its own ceiling)")
         }
+
         if hasMissingHashes == true || (missingHashes ?? 0) > 0 { lines.append(missingHashesRemark) }
+
         if let disableHTTP2 {
             lines.append("disableHTTP2 \(disableHTTP2) (not followed: the system transport negotiates the protocol)")
         }
+
         return lines
     }
 
@@ -125,6 +144,7 @@ struct RootAdvisory: Sendable, Equatable {
         guard hasMissingHashes == true || (missingHashes ?? 0) > 0 else {
             return "the server no longer reports missing hashes"
         }
+
         return "the server reports \(missingHashes.map(String.init) ?? "some") hashes it does not hold"
     }
 
@@ -135,10 +155,12 @@ struct RootAdvisory: Sendable, Equatable {
         value.map { "\($0)" } ?? "nothing"
     }
 
+    /// Render an optional string for the log, with "nothing" for a missing value.
     private static func spell(_ value: String?) -> String {
         value ?? "nothing"
     }
 
+    /// Render an optional flag for the log, with "nothing" for a missing value.
     private static func spell(_ value: Bool?) -> String {
         value.map { "\($0)" } ?? "nothing"
     }

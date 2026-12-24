@@ -15,11 +15,12 @@
 // knows of no application, no file system and no window.
 import PackageDescription
 
+/// The package manifest.
 let package = Package(
     name: "RMCloud",
     platforms: [.macOS(.v15), .iOS(.v18)],
     products: [
-        .library(name: "RMCloud", targets: ["RMCloud"]),
+        .library(name: "RMCloud", targets: ["RMCloud"])
     ],
     // Pinned to a release tag, exactly: a logger is linked into every package
     // of a host, and two of them built against different versions is how a
@@ -27,8 +28,8 @@ let package = Package(
     // release's `.xcframework` — `Scripts/RedactLog.pin` names it, and
     // `Scripts/fetch-redactlog.sh` checks the two pins agree.
     dependencies: [
-        .package(url: "https://github.com/altessa-s/redactlog-swift.git", exact: "0.10.2"),
-        .package(url: "https://github.com/apple/swift-crypto.git", from: "3.0.0"),
+        .package(url: "https://github.com/altessa-s/redactlog-swift.git", exact: "0.10.3"),
+        .package(url: "https://github.com/apple/swift-crypto.git", "3.0.0"..<"6.0.0"),
         .package(url: "https://github.com/apple/swift-nio.git", from: "2.80.0"),
         .package(url: "https://github.com/apple/swift-nio-ssl.git", from: "2.27.0"),
     ],

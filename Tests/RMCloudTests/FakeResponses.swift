@@ -3,23 +3,23 @@
 // found in the LICENSE file.
 
 import Foundation
+
 #if canImport(FoundationNetworking)
-import FoundationNetworking
+    import FoundationNetworking
 #endif
 
-// The answers a fake transport hands back.
-//
-// `HTTPURLResponse.init` is failable and never fails on anything these suites
-// hand it, so the unwrap is here, in one place with a sentence attached, rather
-// than at each of the eleven call sites with none: a forced unwrap in a test ends
-// the whole run with a signal, and the case that failed is then the one thing the
-// output does not name.
-//
-// A copy of one the application this package came out of keeps for its own
-// suites. Test doubles are the one thing worth duplicating across a repository
-// boundary: the alternative is a package that cannot be tested without the
-// application it was extracted from.
-
+/// Builds the `HTTPURLResponse` values a fake transport hands back.
+///
+/// `HTTPURLResponse.init` is failable and never fails on anything these suites
+/// hand it, so the unwrap is here, in one place with a sentence attached, rather
+/// than at each of the eleven call sites with none: a forced unwrap in a test ends
+/// the whole run with a signal, and the case that failed is then the one thing the
+/// output does not name.
+///
+/// A copy of one the application this package came out of keeps for its own
+/// suites. Test doubles are the one thing worth duplicating across a repository
+/// boundary: the alternative is a package that cannot be tested without the
+/// application it was extracted from.
 extension HTTPURLResponse {
     /// The answer a fake transport hands back for `url`.
     static func fake(
@@ -29,12 +29,14 @@ extension HTTPURLResponse {
         file: StaticString = #fileID,
         line: UInt = #line
     ) -> HTTPURLResponse {
-        guard let response = HTTPURLResponse(
-            url: url,
-            statusCode: status,
-            httpVersion: "HTTP/1.1",
-            headerFields: headers
-        ) else {
+        guard
+            let response = HTTPURLResponse(
+                url: url,
+                statusCode: status,
+                httpVersion: "HTTP/1.1",
+                headerFields: headers
+            )
+        else {
             preconditionFailure("no response for \(status) at \(url)", file: file, line: line)
         }
         return response
@@ -54,6 +56,7 @@ extension HTTPURLResponse {
         guard let url = request.url else {
             preconditionFailure("a request with no URL reached a fake transport", file: file, line: line)
         }
+
         return fake(status, for: url, headers: headers, file: file, line: line)
     }
 }

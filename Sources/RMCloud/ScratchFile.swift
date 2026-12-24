@@ -20,11 +20,17 @@ import Foundation
 /// word for it — nothing above this package ever sees one, and what a caller
 /// gets is a `URL` it owns.
 enum ScratchFile {
-    /// A free path in the process temp directory. Does not create a file.
+    /// Where the files go: the process temp directory, unless a task — a test
+    /// that needs to see only its own — names another for its length. The
+    /// same switch `SNCloud`'s copy has.
+    @TaskLocal static var directory: URL?
+
+    /// A free path in the temp directory. Does not create a file.
     static func location() -> URL {
-        FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        (directory ?? FileManager.default.temporaryDirectory).appending(path: UUID().uuidString)
     }
 
+    /// Write `data` to a fresh temporary file and return its URL.
     static func write(_ data: Data) throws -> URL {
         let url = location()
         try data.write(to: url, options: .atomic)
@@ -37,12 +43,23 @@ enum ScratchFile {
     static func claim(_ file: URL) throws -> URL {
         let url = location()
         let manager = FileManager.default
+
         do {
             try manager.moveItem(at: file, to: url)
         } catch {
             try manager.copyItem(at: file, to: url)
             try? manager.removeItem(at: file)
         }
+
         return url
     }
+}
+
+/// The size of the file at `url` in bytes, or `nil` when it cannot be read.
+///
+/// `nil` rather than a stand-in number, so that each caller says at the call
+/// site what an unreadable size means to it: a log line can print zero, a
+/// progress report may need a value no real file has.
+func fileSize(of url: URL) -> Int64? {
+    (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
 }

@@ -23,14 +23,18 @@ public enum CRC32C {
     /// The reflected Castagnoli polynomial.
     private static let polynomial: UInt32 = 0x82F6_3B78
 
+    /// The lookup table for the reflected Castagnoli polynomial.
     private static let table: [UInt32] = (0..<256).map { index in
         var value = UInt32(index)
+
         for _ in 0..<8 {
             value = value & 1 != 0 ? polynomial ^ (value >> 1) : value >> 1
         }
+
         return value
     }
 
+    /// The CRC-32C of `data`.
     public static func checksum(_ data: Data) -> UInt32 {
         finish(update(seed, with: data))
     }
@@ -55,11 +59,16 @@ public enum CRC32C {
         return crc.checksum
     }
 
+    /// Computes a checksum over data supplied in pieces.
     struct Accumulator {
+        /// The running state of the checksum.
         private var value = seed
+        /// The checksum of everything added so far.
         var checksum: UInt32 { finish(value) }
+        /// The checksum as an `x-goog-hash` header value.
         var googHash: String { header(for: checksum) }
 
+        /// Add `data` to the checksum.
         mutating func update(_ data: Data) {
             value = CRC32C.update(value, with: data)
         }
@@ -74,6 +83,7 @@ public enum CRC32C {
     /// running value into the checksum.
     private static let seed: UInt32 = 0xFFFF_FFFF
 
+    /// Apply the final inversion to the running state.
     private static func finish(_ crc: UInt32) -> UInt32 {
         crc ^ seed
     }
@@ -93,6 +103,7 @@ public enum CRC32C {
         }
     }
 
+    /// Format a checksum as the value of the `x-goog-hash` header.
     private static func header(for crc: UInt32) -> String {
         let bytes = withUnsafeBytes(of: crc.bigEndian) { Data($0) }
         return "crc32c=\(bytes.base64EncodedString())"
@@ -108,5 +119,6 @@ public enum CRC32C {
     /// hands whole chunks to CryptoKit.
     private static let chunkSize = 1 << 20
 
+    /// The name of the checksum header.
     public static let header = "x-goog-hash"
 }

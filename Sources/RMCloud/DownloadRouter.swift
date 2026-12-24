@@ -3,10 +3,11 @@
 // found in the LICENSE file.
 
 import Foundation
-#if canImport(FoundationNetworking)
-import FoundationNetworking
-#endif
 import Synchronization
+
+#if canImport(FoundationNetworking)
+    import FoundationNetworking
+#endif
 
 /// The download delegate: progress reports, ceilings and finished files, for
 /// every download in the process.
@@ -26,6 +27,7 @@ import Synchronization
 /// DNS and comes back `-1003`.
 final class DownloadRouter: NSObject, URLSessionDownloadDelegate, Sendable {
 
+    /// Pass each redirect through `followRedirect`, which decides whether the request may follow it.
     func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
@@ -35,14 +37,20 @@ final class DownloadRouter: NSObject, URLSessionDownloadDelegate, Sendable {
     ) {
         completionHandler(followRedirect(response, to: request, on: task))
     }
+    /// The continuation that delivers the downloaded file and its response.
     typealias Outcome = CheckedContinuation<(URL, HTTPURLResponse), any Error>
 
+    /// What one download in flight is waiting on.
     private struct Waiting {
+        /// The size limit applied to this download.
         let ceiling: DownloadCeiling
+        /// Receives progress reports.
         let onProgress: TransferProgress
+        /// Resumed once with the file or the failure.
         let outcome: Outcome
     }
 
+    /// The downloads in flight, keyed by task identifier.
     private let waiting = Mutex<[Int: Waiting]>([:])
 
     /// Download and wait. Cancellation of the task passes straight through:
@@ -59,16 +67,42 @@ final class DownloadRouter: NSObject, URLSessionDownloadDelegate, Sendable {
             try await withCheckedThrowingContinuation { continuation in
                 // Filed before the task is started, so that no report can
                 // arrive before there is anybody to hand it to.
-                register(task.taskIdentifier, ceiling: ceiling, onProgress: onProgress, outcome: continuation)
-                task.resume()
+                if register(task.taskIdentifier, ceiling: ceiling, onProgress: onProgress, outcome: continuation) {
+                    task.resume()
+                } else {
+                    // Resumed here and not by the delegate: the
+                    // `didCompleteWithError` (-999) that the cancel brings can
+                    // arrive before a waiter would be filed, or find none, so
+                    // the delegate cannot be relied on to deliver it.
+                    task.cancel()
+                    continuation.resume(throwing: URLError(.cancelled))
+                }
             }
         } onCancel: {
-            task.cancel()
+            if waiting.withLock({ $0[task.taskIdentifier] != nil }) { task.cancel() }
         }
     }
 
-    func register(_ task: Int, ceiling: DownloadCeiling, onProgress: @escaping TransferProgress, outcome: Outcome) {
-        waiting.withLock { $0[task] = Waiting(ceiling: ceiling, onProgress: onProgress, outcome: outcome) }
+    /// Record a download so the delegate callbacks can find it, and say
+    /// whether it was recorded.
+    ///
+    /// The check for cancellation is made under the same lock as the filing.
+    /// Cancellation can run before registration, and the cancellation handler
+    /// only cancels a task it finds in the table; a task cancelled before it
+    /// was filed is therefore refused here, and its caller fails it itself,
+    /// rather than starting a download nobody will ever stop.
+    func register(
+        _ task: Int,
+        ceiling: DownloadCeiling,
+        onProgress: @escaping TransferProgress,
+        outcome: Outcome
+    ) -> Bool {
+        waiting.withLock { waiters in
+            guard !Task.isCancelled else { return false }
+
+            waiters[task] = Waiting(ceiling: ceiling, onProgress: onProgress, outcome: outcome)
+            return true
+        }
     }
 
     /// Wake one waiter exactly once: success comes from
@@ -79,6 +113,7 @@ final class DownloadRouter: NSObject, URLSessionDownloadDelegate, Sendable {
         waiter?.outcome.resume(with: result)
     }
 
+    /// Report progress and stop the task once it goes past the ceiling.
     func urlSession(
         _ session: URLSession,
         downloadTask: URLSessionDownloadTask,
@@ -92,7 +127,9 @@ final class DownloadRouter: NSObject, URLSessionDownloadDelegate, Sendable {
         let waiter = waiting.withLock { held -> (DownloadCeiling, TransferProgress)? in
             held[downloadTask.taskIdentifier].map { ($0.ceiling, $0.onProgress) }
         }
+
         guard let (ceiling, onProgress) = waiter else { return }
+
         if let refusal = ceiling.refusal(
             written: totalBytesWritten,
             expected: totalBytesExpectedToWrite
@@ -105,9 +142,11 @@ final class DownloadRouter: NSObject, URLSessionDownloadDelegate, Sendable {
             downloadTask.cancel()
             return
         }
+
         onProgress(totalBytesWritten, max(totalBytesExpectedToWrite, 0))
     }
 
+    /// Hand the finished file to `finishFile`.
     func urlSession(
         _ session: URLSession,
         downloadTask: URLSessionDownloadTask,
@@ -116,32 +155,41 @@ final class DownloadRouter: NSObject, URLSessionDownloadDelegate, Sendable {
         finishFile(downloadTask.taskIdentifier, at: location, response: downloadTask.response)
     }
 
+    /// Finish the download for `task` with the file at `location`, or a failure if the response is not usable.
     func finishFile(_ task: Int, at location: URL, response: URLResponse?) {
         // A late delegate callback leaves the URLSession-owned file in place.
         guard let waiter = waiting.withLock({ $0.removeValue(forKey: task) }) else { return }
+
         do {
             guard let response = response as? HTTPURLResponse else {
                 throw CloudError.malformedResponse("response is not HTTP")
             }
+
             let attributes = try FileManager.default.attributesOfItem(atPath: location.path)
+
             guard let size = attributes[.size] as? NSNumber else {
                 throw CloudError.malformedResponse("download has no file size")
             }
-            if let refusal = waiter.ceiling.refusal(written: size.int64Value, expected: response.expectedContentLength) {
+
+            if let refusal = waiter.ceiling.refusal(written: size.int64Value, expected: response.expectedContentLength)
+            {
                 throw refusal
             }
+
             waiter.outcome.resume(returning: (try ScratchFile.claim(location), response))
         } catch {
             waiter.outcome.resume(throwing: error)
         }
     }
 
+    /// Fail the download when the task ends with an error.
     func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
         didCompleteWithError error: (any Error)?
     ) {
         guard let error else { return }
+
         // Named, not logged: a wire-log write from this delegate deadlocks on
         // Linux, and the naming is what callers branch on.
         let named = (error as? URLError).map(transportFailure) ?? error

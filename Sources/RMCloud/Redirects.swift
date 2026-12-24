@@ -3,10 +3,11 @@
 // found in the LICENSE file.
 
 import Foundation
-#if canImport(FoundationNetworking)
-import FoundationNetworking
-#endif
 import RedactLog
+
+#if canImport(FoundationNetworking)
+    import FoundationNetworking
+#endif
 
 /// What happens to a redirect before this client follows it.
 ///
@@ -31,20 +32,42 @@ enum Redirects {
     /// The header in question, spelled the way this package sets it.
     static let authorization = "Authorization"
 
-    /// The redirect as it may be sent: the request the loading system built,
-    /// minus the token when the hop leaves the origin it started from.
+    /// The redirect as it may be sent — the request the loading system built,
+    /// minus the token when the hop leaves the origin it started from — or
+    /// `nil` when it may not be followed at all.
+    ///
+    /// Two hops are refused outright, because stripping a header does not make
+    /// them safe. One from HTTPS (or WSS) to plain HTTP (or WS) sends whatever
+    /// is left of the request in the clear. One that leaves the origin with a
+    /// method other than GET or HEAD — a 307 or 308 keeps the method and the
+    /// body — would carry the body there, and the bodies this client sends are
+    /// documents and the one-time code. Refused, the redirect's own answer
+    /// comes back to the caller as the HTTP status it was.
     ///
     /// `previous` is where the redirecting answer came from. `nil` means the
     /// response named no URL of its own, which is not a state this protocol
     /// produces — and an origin nobody can name is not one we can call the
     /// same, so the token comes off.
-    static func following(_ redirect: URLRequest, from previous: URL?) -> URLRequest {
+    static func following(_ redirect: URLRequest, from previous: URL?) -> URLRequest? {
+        if isSecure(previous), !isSecure(redirect.url) {
+            return nil
+        }
+
+        let staying = sameOrigin(previous, redirect.url)
+        let method = redirect.httpMethod?.uppercased() ?? "GET"
+
+        if !staying, !["GET", "HEAD"].contains(method) {
+            return nil
+        }
+
         guard redirect.value(forHTTPHeaderField: authorization) != nil else { return redirect }
-        guard sameOrigin(previous, redirect.url) else {
+
+        guard staying else {
             var stripped = redirect
             stripped.setValue(nil, forHTTPHeaderField: authorization)
             return stripped
         }
+
         return redirect
     }
 
@@ -63,9 +86,10 @@ enum Redirects {
         token: String?
     ) -> URLRequest {
         guard sameOrigin(original, following.url),
-              following.value(forHTTPHeaderField: authorization) == nil,
-              let token
+            following.value(forHTTPHeaderField: authorization) == nil,
+            let token
         else { return following }
+
         var restored = following
         restored.setValue(token, forHTTPHeaderField: authorization)
         return restored
@@ -78,16 +102,29 @@ enum Redirects {
     /// because the wiring is the half that leaks: a rule that compares against
     /// `previous` is wrong however right `carryingToken` is, and only a test
     /// that drives a real chain can tell the two apart.
+    ///
+    /// `nil` when `following` refuses the hop.
     static func followed(
         _ redirect: URLRequest,
         from previous: URL?,
         startedAt original: URLRequest?
-    ) -> URLRequest {
-        carryingToken(
-            following(redirect, from: previous),
+    ) -> URLRequest? {
+        guard let allowed = following(redirect, from: previous) else { return nil }
+
+        return carryingToken(
+            allowed,
             startedAt: original?.url,
             token: original?.value(forHTTPHeaderField: authorization)
         )
+    }
+
+    /// Whether the URL's scheme is an encrypted one: `https`, or `wss` for a
+    /// web socket handshake. `nil` is not, so a hop from an unnamed origin is
+    /// never read as a downgrade.
+    private static func isSecure(_ url: URL?) -> Bool {
+        guard let scheme = url?.scheme?.lowercased() else { return false }
+
+        return handshakeScheme(scheme) == "https"
     }
 
     /// Whether two URLs are the same origin: scheme, host and port, with the
@@ -99,19 +136,23 @@ enum Redirects {
     /// hostname is not a redirect to somewhere else.
     static func sameOrigin(_ one: URL?, _ other: URL?) -> Bool {
         guard let one, let other,
-              let scheme = one.scheme?.lowercased(),
-              let otherScheme = other.scheme?.lowercased(),
-              let host = one.host()?.lowercased(),
-              let otherHost = other.host()?.lowercased()
+            let scheme = one.scheme?.lowercased(),
+            let otherScheme = other.scheme?.lowercased(),
+            let host = one.host()?.lowercased(),
+            let otherHost = other.host()?.lowercased()
         else { return false }
+
         let transport = handshakeScheme(scheme)
+
         guard transport == handshakeScheme(otherScheme), host == otherHost else { return false }
 
         let impliedPort = defaultPort(for: transport)
         return (one.port ?? impliedPort) == (other.port ?? impliedPort)
     }
 
-    // A WebSocket handshake redirect can spell its origin using either URL scheme.
+    /// Map a web socket scheme to the HTTP scheme used for origin comparison.
+    ///
+    /// A WebSocket handshake redirect can spell its origin using either URL scheme.
     private static func handshakeScheme(_ scheme: String) -> String {
         switch scheme {
         case "wss": return "https"
@@ -120,6 +161,7 @@ enum Redirects {
         }
     }
 
+    /// The default port of an HTTP scheme, `nil` for any other.
     private static func defaultPort(for scheme: String) -> Int? {
         switch scheme {
         case "https": return 443
@@ -142,17 +184,31 @@ func followRedirect(
     on task: URLSessionTask
 ) -> URLRequest? {
     let original = task.originalRequest
+
     // The registration body contains the one-time code. Stripping a header cannot protect it.
     if ProtocolRequest.isCredentialExchange(original?.url),
-       !Redirects.sameOrigin(original?.url, request.url) { return nil }
+        !Redirects.sameOrigin(original?.url, request.url)
+    {
+        return nil
+    }
 
-    let following = Redirects.followed(
-        request,
-        from: response.url ?? task.currentRequest?.url,
-        startedAt: original
-    )
+    guard
+        let following = Redirects.followed(
+            request,
+            from: response.url ?? task.currentRequest?.url,
+            startedAt: original
+        )
+    else {
+        Log.cloud.notice(
+            "redirect to \(request.url?.host() ?? "elsewhere", .public) refused: it would leave the origin with a body, or leave HTTPS"
+        )
+        WireLog.redirected(from: response, to: request, origin: original?.url)
+        return nil
+    }
+
     if following.value(forHTTPHeaderField: Redirects.authorization)
-        != request.value(forHTTPHeaderField: Redirects.authorization) {
+        != request.value(forHTTPHeaderField: Redirects.authorization)
+    {
         // Worth a line even though nothing failed: the hop is invisible
         // otherwise, and a request that arrives without a token is answered
         // 401 by whoever expects one.
@@ -160,6 +216,7 @@ func followRedirect(
             "redirect leaves the origin: the token is not carried to \(following.url?.host() ?? "elsewhere", .public)"
         )
     }
+
     WireLog.redirected(from: response, to: following, origin: original?.url)
     return following
 }
